@@ -13,9 +13,15 @@ _pipeline_init_lock = Lock()
 _answer_lock = Lock()
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     response_language: Literal["English", "Malayalam"] = "English"
+    history: list[ChatTurn] = Field(default_factory=list, max_length=100)
 
 
 def _get_pipeline():
@@ -75,6 +81,7 @@ def ask_legal_question(payload: AskRequest):
             result = pipeline.answer(
                 question,
                 response_language=payload.response_language,
+                history=[turn.dict() for turn in payload.history],
             )
         return {
             "answer": result["answer"],

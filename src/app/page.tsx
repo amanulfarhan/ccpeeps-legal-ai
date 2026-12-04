@@ -1,9 +1,10 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { createClient } from "@/lib/supabase/client";
 
 type LegalSource = {
   title?: string | null;
@@ -22,6 +23,8 @@ type ChatMessage = {
   content: string;
   sources?: LegalSource[];
 };
+
+type Conversation = { id: string; title: string; updated_at: string };
 
 type MarkdownNode = {
   type: string;
@@ -141,21 +144,74 @@ const initialMessages: ChatMessage[] = [
 ];
 
 export default function Home() {
+  const [supabase] = useState(createClient);
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState(initialMessages);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [displayName, setDisplayName] = useState("");
   const [language, setLanguage] = useState("English");
   const [activeNav, setActiveNav] = useState("Legal Assistant");
   const [showSources, setShowSources] = useState(true);
   const [isSending, setIsSending] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [expandedSources, setExpandedSources] = useState<Set<string>>(() => new Set());
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
 
+  async function refreshConversations() {
+    const response = await fetch("/api/conversations", { cache: "no-store" });
+    if (!response.ok) return;
+    const result = await response.json();
+    if (Array.isArray(result.conversations)) setConversations(result.conversations);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadUserChats() {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (cancelled) return;
+      const metadata = user?.user_metadata ?? {};
+      const profileName = [metadata.username, metadata.full_name, metadata.name]
+        .find((value): value is string => typeof value === "string" && value.trim().length > 0);
+      setDisplayName(profileName ?? user?.email?.split("@")[0] ?? "");
+      const response = await fetch("/api/conversations", { cache: "no-store" });
+      if (!response.ok || cancelled) return;
+      const result = await response.json();
+      const rows: Conversation[] = Array.isArray(result.conversations) ? result.conversations : [];
+      setConversations(rows);
+      if (rows.length) {
+        const chatResponse = await fetch(`/api/conversations/${rows[0].id}`, { cache: "no-store" });
+        const chat = await chatResponse.json();
+        if (!cancelled && chatResponse.ok) {
+          setActiveConversationId(rows[0].id);
+          setMessages(chat.messages ?? []);
+        }
+      }
+    }
+    void loadUserChats();
+    return () => { cancelled = true; };
+  }, [supabase]);
+
   function startNewChat() {
     setMessages(initialMessages);
+    setActiveConversationId(null);
     setQuestion("");
     setActiveNav("Legal Assistant");
     setExpandedSources(new Set());
     setSelectedSource(null);
+    setSidebarOpen(false);
+  }
+
+  async function openConversation(id: string) {
+    const response = await fetch(`/api/conversations/${id}`, { cache: "no-store" });
+    const result = await response.json();
+    if (!response.ok) return;
+    setActiveConversationId(id);
+    setMessages(result.messages ?? []);
+    setQuestion("");
+    setExpandedSources(new Set());
+    setSelectedSource(null);
+    setSidebarOpen(false);
   }
 
   function openSource(domId: string) {
@@ -188,10 +244,21 @@ export default function Home() {
     setIsSending(true);
 
     try {
+      let conversationId = activeConversationId;
+      if (!conversationId) {
+        const created = await fetch("/api/conversations", { method: "POST" });
+        const createdResult = await created.json();
+        if (!created.ok || !createdResult.conversation?.id) {
+          throw new Error(createdResult.error || "Could not start a new chat.");
+        }
+        conversationId = createdResult.conversation.id;
+        setActiveConversationId(conversationId);
+        setConversations((previous) => [createdResult.conversation, ...previous]);
+      }
       const response = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: trimmed, response_language: language }),
+        body: JSON.stringify({ question: trimmed, response_language: language, conversationId }),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -208,6 +275,7 @@ export default function Home() {
             : message,
         ),
       );
+      await refreshConversations();
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Something went wrong. Please try again.";
       setMessages((previous) =>
@@ -223,9 +291,10 @@ export default function Home() {
   }
 
   return (
-    <main className="min-h-screen bg-[#f7f8fc] text-slate-800">
+    <main className="h-screen overflow-hidden bg-[#f7f8fc] text-slate-800">
       {/* Sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-20 hidden h-screen w-[260px] flex-col overflow-y-auto border-r border-slate-200 bg-white p-5 md:flex">
+      {sidebarOpen && <button aria-label="Close navigation" onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-20 bg-slate-900/30 md:hidden" />}
+      <aside className={`fixed inset-y-0 left-0 z-30 flex h-screen w-[260px] flex-col overflow-y-auto border-r border-slate-200 bg-white p-5 transition-transform md:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}>
         <div className="mb-9 flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-600 text-xl text-white shadow-lg shadow-indigo-200">
             ⚖
@@ -247,42 +316,20 @@ export default function Home() {
           <span className="text-lg">＋</span>
           New conversation
         </button>
-
-        <p className="mb-3 mt-9 text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">
-          Workspace
-        </p>
-
-        <nav className="space-y-1">
-          {[
-            ["Legal Assistant", "✦"],
-            ["Legal Research", "⌕"],
-            ["My Documents", "▤"],
-          ].map(([name, icon]) => (
-            <button
-              key={name}
-              onClick={() => setActiveNav(name)}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${
-                activeNav === name
-                  ? "bg-indigo-50 font-semibold text-indigo-700"
-                  : "text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              <span className="text-lg">{icon}</span>
-              {name}
-            </button>
-          ))}
-        </nav>
-
-        <div className="mt-9">
+<div className="mt-9">
           <div className="mb-3 flex items-center justify-between">
             <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">
               Recent chats
             </p>
-            <span className="text-xs text-slate-400">Demo</span>
+            <span className="text-xs text-slate-400">{conversations.length}</span>
           </div>
-          <p className="rounded-lg px-3 py-2 text-sm text-slate-400">
-            Your conversations will appear here.
-          </p>
+          <div className="max-h-[34vh] space-y-1 overflow-y-auto">
+            {conversations.length === 0 ? <p className="rounded-lg px-3 py-2 text-sm text-slate-400">Your conversations will appear here.</p> : conversations.map((conversation) => (
+              <button key={conversation.id} onClick={() => void openConversation(conversation.id)} title={conversation.title} className={`w-full truncate rounded-lg px-3 py-2 text-left text-sm transition ${activeConversationId === conversation.id ? "bg-indigo-50 font-medium text-indigo-700" : "text-slate-600 hover:bg-slate-50"}`}>
+                {conversation.title}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="mt-auto rounded-2xl border border-indigo-100 bg-indigo-50/70 p-4">
@@ -303,20 +350,21 @@ export default function Home() {
             U
           </div>
           <div>
-            <p className="text-sm font-semibold">Guest user</p>
-            <p className="text-xs text-slate-500">
-              Authentication coming next
-            </p>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold">{displayName || "Signed in"}</p>
+              <button onClick={async () => { await supabase.auth.signOut(); window.location.assign("/login"); }} className="cursor-pointer text-xs text-slate-500 hover:text-indigo-700">Sign out</button>
+            </div>
           </div>
         </div>
       </aside>
 
       {/* Main application */}
-      <section className="flex min-h-screen min-w-0 flex-col md:ml-[260px]">
+      <section className="flex h-screen min-h-0 min-w-0 flex-col overflow-hidden md:ml-[260px]">
         {/* Header */}
         <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200/80 bg-white/90 px-4 py-4 backdrop-blur-xl sm:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-lg text-white md:hidden">
+            <button aria-label="Open navigation" onClick={() => setSidebarOpen(true)} className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-sm text-white md:hidden">☰</button>
+            <div className="hidden h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-lg text-white md:hidden">
               ⚖
             </div>
             <div>
@@ -345,7 +393,7 @@ export default function Home() {
         </header>
 
         {/* Conversation */}
-        <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-8 sm:px-8 sm:py-12">
+        <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col overflow-hidden px-4 py-8 sm:px-8 sm:py-12">
           {messages.length === initialMessages.length ? (
             <div className="my-auto">
               <div className="mx-auto max-w-3xl">
@@ -442,7 +490,7 @@ export default function Home() {
               </div>
             </div>
           ) : (
-            <div className="flex flex-1 flex-col">
+            <div className="flex min-h-0 flex-1 flex-col">
               <div className="mb-6 flex items-center justify-between">
                 <p className="text-xs text-slate-500">
                   Conversation
@@ -455,7 +503,7 @@ export default function Home() {
                 </button>
               </div>
 
-              <div className="flex-1 space-y-6">
+              <div className="min-h-0 flex-1 space-y-6 overflow-y-auto pb-4">
                 {messages.map((message) => (
                   <div
                     key={message.id}
@@ -621,7 +669,7 @@ export default function Home() {
         </div>
 
         {/* Footer */}
-        <footer className="border-t border-slate-200/80 bg-white/60 px-4 py-4 text-center">
+        <footer className="shrink-0 border-t border-slate-200/80 bg-white/60 px-4 py-4 text-center">
           <p className="text-[11px] leading-5 text-slate-400">
             CCpeeps Legal AI · Frontend prototype · Not legal advice
           </p>
