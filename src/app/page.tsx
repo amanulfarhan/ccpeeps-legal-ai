@@ -72,10 +72,13 @@ function sourceCitationPlugin(sourceIds: Set<string>, messageId: string) {
           cursor = match.index + match[0].length;
         }
 
+        if (!replaced) {
+          nextChildren.push(child);
+          continue;
+        }
         if (cursor < child.value.length) {
           nextChildren.push({ type: "text", value: child.value.slice(cursor) });
         }
-        if (!replaced) nextChildren.push(child);
       }
 
       node.children = nextChildren;

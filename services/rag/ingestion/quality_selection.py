@@ -24,6 +24,11 @@ QUARANTINE_WARNING_CODES = {
     "multiple_section_heading_candidates",
     "subsection_marker_absent",
     "chapter_title_inconsistent",
+    "amendment_note_classified",
+    "malformed_section_number",
+    "section_title_missing",
+    "encoding_artifact",
+    "oversized_chunk",
 }
 
 

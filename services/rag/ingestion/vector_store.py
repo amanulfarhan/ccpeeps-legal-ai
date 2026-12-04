@@ -106,8 +106,9 @@ def inspect_schema(connection=None, schema_name: str = "public") -> DatabaseSche
                    FROM pg_attribute a
                    JOIN pg_class c ON c.oid = a.attrelid
                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                   JOIN pg_type t ON t.oid = a.atttypid
                    WHERE n.nspname = %s AND a.attnum > 0 AND NOT a.attisdropped
-                     AND a.atttypid = 'vector'::regtype""",
+                     AND t.typname = 'vector'""",
                 (schema_name,),
             )
             for table, column, formatted_type in cursor.fetchall():

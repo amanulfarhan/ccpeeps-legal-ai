@@ -18,6 +18,7 @@ from services.rag.ingestion.legal_chunker import analyze_document
 from services.rag.ingestion.chunk_validator import validate_chunks
 from services.rag.ingestion.drive_client import DriveClient, load_env_file
 from services.rag.ingestion.pdf_extractor import extract_pdf_text
+from services.rag.ingestion.text_cleaner import clean_extracted_pages
 
 
 def _normalize_title(name: str) -> str:
@@ -30,7 +31,7 @@ def _chunk_page_text(chunk: dict, pages: list[dict]) -> str:
     start, end = chunk.get("start_page"), chunk.get("end_page")
     if not isinstance(start, int) or not isinstance(end, int):
         return ""
-    return "\n".join(page["text"] for page in pages if start <= page["page_number"] <= end)
+    return "\n".join(page["cleaned_text"] for page in pages if start <= page["page_number"] <= end)
 
 
 def _per_document(item: dict, pages: list[dict], chunks: list[dict]) -> dict:
@@ -111,8 +112,8 @@ def _per_document(item: dict, pages: list[dict], chunks: list[dict]) -> dict:
             selected_examples.append(plausible_examples[position])
 
     titles = [
-        {"number": page["page_number"], "characters": len(page["text"].strip()), "text_excerpt": page["text"][:900]}
-        for page in pages if len(re.sub(r"\s+", "", page["text"])) < 80
+        {"number": page["page_number"], "characters": len(page["original_text"].strip()), "text_excerpt": page["original_text"][:900]}
+        for page in pages if len(re.sub(r"\s+", "", page["original_text"])) < 80
     ]
     chunk_words = [len(str(c.get("text", "")).split()) for c in chunks]
     return {
@@ -140,7 +141,7 @@ def _per_document(item: dict, pages: list[dict], chunks: list[dict]) -> dict:
         "validation_errors": result["errors"],
         "validation_warnings": result["warnings"],
         "ocr_review_page_details": titles,
-        "first_page_text_excerpt": pages[0]["text"][:1200] if pages else "",
+        "first_page_text_excerpt": pages[0]["original_text"][:1200] if pages else "",
         "suspicious_chunks": [
             {"chunk_index": i, "start_page": next((c.get("start_page") for c in chunks if c.get("chunk_index") == i), None),
              "end_page": next((c.get("end_page") for c in chunks if c.get("chunk_index") == i), None),
@@ -170,7 +171,7 @@ def run(*, retry_errors: bool = False) -> dict:
         chunks = json.loads(chunk_path.read_text(encoding="utf-8"))
         try:
             with client.temporary_pdf(row["drive_file_id"]) as pdf_path:
-                pages = extract_pdf_text(str(pdf_path))
+                pages = clean_extracted_pages(extract_pdf_text(str(pdf_path)))
                 docs.append(_per_document(row, pages, chunks))
         except Exception as exc:
             document_errors.append({"drive_file_id": row["drive_file_id"], "drive_name": row["drive_name"], "error": f"{type(exc).__name__}: {exc}"})

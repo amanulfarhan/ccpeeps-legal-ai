@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from services.rag.ingestion.text_cleaner import clean_extracted_text
+
 
 @dataclass(frozen=True)
 class ChunkingConfig:
@@ -30,14 +32,22 @@ class _Line:
     page: int
 
 
-_SECTION = re.compile(r"^\s*(\d{1,3}|[IlOo])\s*[.\uFF0E)]\s*(.*?)\s*$")
+_SECTION = re.compile(r"^\s*(\d{1,3}|[IlOo])\s*[.\uFF0E\uFF61．)]\s*(.*?)\s*$")
 _PART = re.compile(r"^\s*PART\s+([IVXLCDM]+|\d+)\s*[.:\u2014\u2013-]?\s*(.*?)\s*$", re.I)
 _CHAPTER = re.compile(r"^\s*CHAPTER\s+([IVXLCDM]+|\d+)\s*[.:\u2014\u2013-]?\s*(.*?)\s*$", re.I)
 _SUBSECTION = re.compile(r"^\s*\(\s*(\d+)\s*\)")
 _CLAUSE = re.compile(r"^\s*\(\s*([a-z])\s*\)", re.I)
 _CONTENTS_MARKER = re.compile(r"^\s*(?:CONTENTS|ARRANGEMENT\s+OF\s+SECTIONS)\s*$", re.I)
+_BACK_MATTER = re.compile(
+    r"^\s*(?:STATEMENT\s+OF\s+OBJECTS\s+AND\s+REASONS|"
+    r"STATEMENT\s+OF\s+OBJECTS|NOTES\s+ON\s+CLAUSES)\s*$", re.I,
+)
 _ACT_PREAMBLE = re.compile(r"\b(?:AN\s+ACT\s+TO|WHEREAS\b|PREAMBLE\b)", re.I)
 _SCHEDULE = re.compile(r"^\s*(?:THE\s+)?(?:FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|\d+(?:ST|ND|RD|TH))\s+SCHEDULE\s*$", re.I)
+_AMENDMENT_NOTE = re.compile(
+    r"^.{0,220}?\b(?:ins(?:erted)?|subs(?:tituted)?|omitted|added|amended|repealed|renumbered)\b"
+    r".*(?:\b(?:by|for)\b|\bw\.e\.f\.|\bwith effect from\b)", re.I,
+)
 
 
 def _heading_like_title(title: str) -> bool:
@@ -61,7 +71,9 @@ def _source_pages(pages: list[dict[str, Any]]) -> tuple[str, list[_Page]]:
         if index:
             pieces.append("\n")
             offset += 1
-        text = str(item.get("original_text", item.get("text", item.get("cleaned_text", ""))) or "")
+        raw_text = str(item.get("original_text", item.get("text", item.get("cleaned_text", ""))) or "")
+        cleaned_text = item.get("cleaned_text")
+        text = str(cleaned_text) if cleaned_text is not None else clean_extracted_text(raw_text)
         start = offset
         pieces.append(text)
         offset += len(text)
@@ -101,6 +113,8 @@ def _section_heading(lines: list[_Line], index: int) -> tuple[str, str, int] | N
     if not match or _is_toc_entry(lines[index].text):
         return None
     number, title = match.group(1), match.group(2).strip()
+    if title and _AMENDMENT_NOTE.match(title):
+        return None
     consumed = 1
     next_line = _next_nonempty(lines, index)
     if not title and next_line is not None:
@@ -186,6 +200,10 @@ def _legal_events(lines: list[_Line], body_line: int) -> tuple[list[dict[str, An
     i = body_line
     while i < len(lines):
         line = lines[i]
+        if _BACK_MATTER.match(line.text):
+            events.append({"kind": "back_matter", "start": line.start, "end": line.end,
+                           "part": current_part, "chapter_number": None, "chapter_title": None})
+            break
         if _SCHEDULE.match(line.text):
             events.append({"kind": "schedule", "start": line.start, "end": line.end,
                            "part": current_part, "chapter_number": None, "chapter_title": None})
@@ -349,7 +367,7 @@ def chunk_document(pages: list[dict[str, Any]], document_id: str, config: Chunki
         emit_interval(0, body_start, None)
     active_section: dict[str, Any] | None = None
     cursor = body_start
-    boundaries = [e for e in events if e["kind"] in {"part", "chapter", "section", "schedule"} and e["start"] >= body_start]
+    boundaries = [e for e in events if e["kind"] in {"part", "chapter", "section", "schedule", "back_matter"} and e["start"] >= body_start]
     for event in boundaries:
         if event["start"] < cursor:
             continue
@@ -357,6 +375,10 @@ def chunk_document(pages: list[dict[str, Any]], document_id: str, config: Chunki
         if event["kind"] == "section":
             active_section = event
             cursor = event["start"]
+        elif event["kind"] == "back_matter":
+            active_section = None
+            emit_interval(event["start"], len(source), None)
+            cursor = len(source)
         else:
             active_section = None
             emit_interval(event["start"], event["end"], None)

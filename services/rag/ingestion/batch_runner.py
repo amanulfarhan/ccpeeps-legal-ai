@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from services.rag.ingestion.legal_chunker import ChunkingConfig, chunk_document
 from services.rag.ingestion.drive_client import DriveClient, load_env_file
 from services.rag.ingestion.pdf_extractor import extract_pdf_text
+from services.rag.ingestion.text_cleaner import clean_extracted_pages
 from services.rag.ingestion.document_mapping import infer_jurisdiction_from_title
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -94,7 +95,7 @@ def run() -> dict:
         try:
             print(f"[{position}/{len(pdfs)}] Downloading and processing {item['name']}", flush=True)
             with drive.temporary_pdf(item["id"]) as pdf_path:
-                pages = extract_pdf_text(str(pdf_path))
+                pages = clean_extracted_pages(extract_pdf_text(str(pdf_path)))
                 chunks, analysis = chunk_document(pages, item["id"], ChunkingConfig(max_words=1200))
                 source_name = item["name"]
                 source_lower = source_name.casefold()
@@ -114,7 +115,7 @@ def run() -> dict:
                         "original_source": source_metadata,
                         "metadata_inference": source_metadata["metadata_inference"],
                     })
-                original = "\n".join(page["text"] for page in pages)
+                original = "\n".join(page["cleaned_text"] for page in pages)
                 reconstructed = "".join(chunk["text"] for chunk in chunks)
                 if reconstructed != original:
                     raise AssertionError(

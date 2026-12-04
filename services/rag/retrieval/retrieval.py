@@ -8,6 +8,7 @@ can be used; ranked lists are fused with reciprocal rank fusion (RRF).
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Callable
 
 
@@ -17,6 +18,102 @@ _RESULT_COLUMNS = (
     "content", "title", "citation", "document_type", "jurisdiction",
     "source_url",
 )
+
+_QUERY_STOP_WORDS = {
+    "a", "about", "an", "and", "are", "as", "at", "be", "by", "can",
+    "did", "do", "does", "for", "from", "how", "i", "in", "is", "it",
+    "must", "of", "on", "or", "person", "section", "the", "their", "them", "there",
+    "they", "to", "under", "was", "what", "when", "where", "who", "with",
+}
+_ACT_NAMES = {
+    "bnss": "bharatiya nagarik suraksha sanhita",
+    "bns": "bharatiya nyaya sanhita",
+    "bsa": "bharatiya sakshya adhiniyam",
+}
+_SECTION_REFERENCE = re.compile(r"\b(?:section|sec\.?|s\.?)\s*(\d+[A-Za-z]?)\b", re.I)
+_SCOPED_DISTANCE_MARGIN = 0.08
+_TOPIC_STOP_WORDS = _QUERY_STOP_WORDS | {"being"}
+_GENERIC_SECTION_TITLE_TERMS = _TOPIC_STOP_WORDS | {
+    "act", "arrest", "chapter", "court", "making", "officer", "person", "police",
+    "provision", "procedure", "section", "under",
+}
+
+
+def _query_scope(query: str) -> tuple[str | None, str | None]:
+    """Extract only explicit Act and section references for a ranking preference."""
+    normalized = re.sub(r"[^a-z0-9]+", " ", query.casefold()).strip()
+    section = _SECTION_REFERENCE.search(query)
+    if section is None:
+        # Also accept the common compact form “BNSS 48”.
+        section = re.search(r"\b(?:bnss|bns|bsa)\s+(\d+[a-z]?)\b", query, re.I)
+    act_name = next(
+        (name for alias, name in _ACT_NAMES.items() if re.search(rf"\b{alias}\b", query, re.I)),
+        None,
+    )
+    if act_name is None:
+        act_name = next((name for name in _ACT_NAMES.values() if name in normalized), None)
+    return (section.group(1).casefold() if section else None, act_name)
+
+
+def _or_terms_query(query: str) -> str:
+    """Build a safe fallback that requires two informative terms when possible."""
+    terms = []
+    for term in re.findall(r"[A-Za-z0-9]+", query):
+        folded = term.casefold()
+        if len(folded) < 2 or folded in _QUERY_STOP_WORDS or folded in terms:
+            continue
+        terms.append(folded)
+    terms = terms[:10]
+    if len(terms) < 2:
+        return terms[0] if terms else ""
+    # Pairwise AND clauses prevent a single common word such as "arrest" from
+    # filling the keyword candidate list, while OR keeps paraphrases recallable.
+    pairs = [(terms[index], terms[index + 1]) for index in range(len(terms) - 1)]
+    pairs.extend(
+        (terms[left], terms[right])
+        for left in range(len(terms))
+        for right in range(left + 2, len(terms))
+    )
+    return " | ".join(f"({left} & {right})" for left, right in pairs)
+
+
+def _normalized_title(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+def _title_topic_terms(value: Any) -> set[str]:
+    return {
+        _topic_stem(term) for term in re.findall(r"[a-z0-9]+", _normalized_title(value))
+        if len(term) > 3 and term not in _GENERIC_SECTION_TITLE_TERMS and not term.isdigit()
+    }
+
+
+def _topic_stem(term: str) -> str:
+    if term.startswith("inform"):
+        return "inform"
+    if term.startswith("arrest"):
+        return "arrest"
+    if term.startswith("relativ"):
+        return "relative"
+    if term.startswith("friend"):
+        return "friend"
+    if term in {"held", "hold", "holding"}:
+        return "held"
+    return term
+
+
+def _query_topic_terms(value: str) -> set[str]:
+    return {
+        _topic_stem(term) for term in re.findall(r"[a-z0-9]+", _normalized_title(value))
+        if len(term) > 3 and term not in _GENERIC_SECTION_TITLE_TERMS and not term.isdigit()
+    }
+
+
+def _topic_overlap_count(anchor_terms: set[str], text: Any) -> int:
+    content_terms = {
+        _topic_stem(term) for term in re.findall(r"[a-z0-9]+", _normalized_title(text))
+    }
+    return len(anchor_terms & content_terms)
 
 
 class LegalRetriever:
@@ -84,23 +181,59 @@ class LegalRetriever:
             return self._as_dicts(cursor, cursor.fetchall())
 
     def _keyword_candidates(self, query: str, limit: int) -> list[dict[str, Any]]:
+        section, act_name = _query_scope(query)
+        relaxed_query = _or_terms_query(query) or query
         sql = """
-            WITH q AS (SELECT websearch_to_tsquery('simple', %s) AS query)
+            WITH q AS (
+                SELECT websearch_to_tsquery('simple', %s) AS strict_query,
+                       to_tsquery('simple', %s) AS relaxed_query
+            ), searchable AS (
+                SELECT c.document_id, c.chunk_index, c.section_number,
+                       c.section_title, c.subsection_number, c.clause, c.chapter,
+                       c.page_number, c.end_page, c.content,
+                       d.title, d.citation, d.document_type, d.jurisdiction,
+                       d.source_url,
+                       to_tsvector('simple', concat_ws(' ', c.content,
+                           c.section_number::text, c.section_title, d.title,
+                           CASE
+                               WHEN lower(coalesce(d.title, '')) LIKE '%%bharatiya%%nagarik%%suraksha%%sanhita%%' THEN 'BNSS'
+                               WHEN lower(coalesce(d.title, '')) LIKE '%%bharatiya%%nyaya%%sanhita%%' THEN 'BNS'
+                               WHEN lower(coalesce(d.title, '')) LIKE '%%bharatiya%%sakshya%%adhiniyam%%' THEN 'BSA'
+                               ELSE ''
+                           END, 'section')) AS search_vector
+                FROM public.legal_chunks AS c
+                LEFT JOIN public.legal_documents AS d ON d.id = c.document_id
+            )
             SELECT c.document_id, c.chunk_index, c.section_number,
                    c.section_title, c.subsection_number, c.clause, c.chapter,
                    c.page_number, c.end_page, c.content,
-                   d.title, d.citation, d.document_type, d.jurisdiction,
-                   d.source_url,
-                   ts_rank_cd(to_tsvector('simple', c.content), q.query) AS text_score
-            FROM public.legal_chunks AS c
-            LEFT JOIN public.legal_documents AS d ON d.id = c.document_id
+                   c.title, c.citation, c.document_type, c.jurisdiction,
+                   c.source_url,
+                   GREATEST(ts_rank_cd(c.search_vector, q.strict_query),
+                            ts_rank_cd(c.search_vector, q.relaxed_query)) AS text_score
+            FROM searchable AS c
             CROSS JOIN q
-            WHERE to_tsvector('simple', c.content) @@ q.query
-            ORDER BY text_score DESC, c.document_id, c.chunk_index
+            WHERE c.search_vector @@ q.strict_query
+               OR c.search_vector @@ q.relaxed_query
+               OR (%s::text IS NOT NULL AND %s::text IS NOT NULL
+                   AND c.section_number::text = %s::text
+                   AND regexp_replace(lower(coalesce(c.title, '')),
+                                      '[^a-z0-9]+', ' ', 'g') LIKE %s::text)
+            ORDER BY CASE WHEN %s::text IS NOT NULL AND %s::text IS NOT NULL
+                               AND c.section_number::text = %s::text
+                               AND regexp_replace(lower(coalesce(c.title, '')),
+                                                  '[^a-z0-9]+', ' ', 'g') LIKE %s::text
+                          THEN 0 ELSE 1 END,
+                     text_score DESC, c.document_id, c.chunk_index
             LIMIT %s
         """
         with self.connection.cursor() as cursor:
-            cursor.execute(sql, (query, limit))
+            params = (
+                query, relaxed_query,
+                section, act_name, section, f"%{act_name}%",
+                section, act_name, section, f"%{act_name}%", limit,
+            )
+            cursor.execute(sql, params)
             return self._as_dicts(cursor, cursor.fetchall())
 
     def hybrid_search(
@@ -143,4 +276,70 @@ class LegalRetriever:
                 item[score_key] = chunk.get("vector_distance" if score_key == "semantic_score" else "text_score")
                 item["semantic_rank" if score_key == "semantic_score" else "keyword_rank"] = rank
 
-        return sorted(fused.values(), key=lambda item: item["rrf_score"], reverse=True)[:top_k]
+        section, act_name = _query_scope(query)
+        ranked = sorted(
+            fused.values(),
+            key=lambda item: (
+                bool(
+                    section and act_name
+                    and str(item.get("section_number") or "").casefold() == section
+                    and act_name in _normalized_title(item.get("title"))
+                ),
+                bool(act_name and act_name in _normalized_title(item.get("title"))),
+                item["rrf_score"],
+            ),
+            reverse=True,
+        )
+        if section and act_name:
+            exact = [
+                item for item in ranked
+                if str(item.get("section_number") or "").casefold() == section
+                and act_name in _normalized_title(item.get("title"))
+            ]
+            if exact:
+                best_exact_distance = min(
+                    (float(item["semantic_score"]) for item in exact
+                     if item.get("semantic_score") is not None),
+                    default=None,
+                )
+                anchor_terms = set().union(*(
+                    _title_topic_terms(item.get("section_title")) for item in exact
+                ))
+                query_terms = _query_topic_terms(query)
+                related = []
+                for item in ranked:
+                    if item in exact:
+                        related.append(item)
+                        continue
+                    close_semantic_match = (
+                        act_name in _normalized_title(item.get("title"))
+                        and
+                        best_exact_distance is not None
+                        and item.get("semantic_score") is not None
+                        and float(item["semantic_score"])
+                            <= best_exact_distance + _SCOPED_DISTANCE_MARGIN
+                    )
+                    shares_exact_topic = (
+                        act_name in _normalized_title(item.get("title"))
+                        and
+                        len(anchor_terms) >= 2
+                        and _topic_overlap_count(anchor_terms, item.get("content")) >= 2
+                        and _topic_overlap_count(query_terms, item.get("content")) >= 2
+                    )
+                    if close_semantic_match or shares_exact_topic:
+                        related.append(item)
+                ranked = related
+        # Distinct indexes can still contain byte-for-byte duplicate passages.
+        # Remove only exact duplicate text; keep separate provisions and spans.
+        unique: list[dict[str, Any]] = []
+        seen_content: set[tuple[str, str]] = set()
+        for item in ranked:
+            normalized_content = " ".join(str(item.get("content") or "").split()).casefold()
+            identity = (str(item.get("document_id")), normalized_content)
+            if not normalized_content or identity in seen_content:
+                continue
+            seen_content.add(identity)
+            unique.append(item)
+            if len(unique) >= top_k:
+                break
+        return unique
