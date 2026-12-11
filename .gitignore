@@ -33,7 +33,7 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 
-/data/source_documents/
+/data
 /services/rag/processed/
 /services/rag/reports/*
 !/services/rag/reports/legal_chunking/

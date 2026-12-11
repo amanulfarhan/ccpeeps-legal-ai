@@ -1,9 +1,13 @@
 
+import logging
 from functools import lru_cache
 
 from nemoguardrails.actions import action
 
 from services.guardrails.detector import PromptGuardDetector
+
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -16,7 +20,11 @@ def get_prompt_guard() -> PromptGuardDetector:
 
 @action(name="check_prompt_injection")
 def check_prompt_injection(text: str) -> bool:
-    detector = get_prompt_guard()
-    result = detector.detect(text)
+    try:
+        detector = get_prompt_guard()
+        result = detector.detect(text)
+    except Exception:
+        logger.exception("Local Prompt Guard check failed")
+        raise
 
     return not result["is_malicious"]

@@ -1,8 +1,9 @@
 
+from pathlib import Path
 from typing import Any
 
 import torch
-from huggingface_hub import snapshot_download
+from huggingface_hub import get_token, snapshot_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
@@ -43,24 +44,47 @@ class PromptGuardDetector:
         print(f"Loading Prompt Guard: {self.model_id}")
         print(f"Using device: {self.device}")
 
+        model_location = None
         try:
-            model_location = snapshot_download(
+            cached_snapshot = snapshot_download(
                 self.model_id,
                 local_files_only=True,
             )
-            local_files_only = True
+            weight_files = (
+                "model.safetensors",
+                "pytorch_model.bin",
+                "tf_model.h5",
+                "model.ckpt.index",
+                "flax_model.msgpack",
+            )
+            if any((Path(cached_snapshot) / name).is_file() for name in weight_files):
+                model_location = cached_snapshot
         except LocalEntryNotFoundError:
+            pass
+
+        if model_location is None:
+            token = get_token()
+            if not token:
+                raise RuntimeError(
+                    "The Prompt Guard weights are not fully cached. Run `hf auth login` "
+                    "with the account granted access to this model, then restart the backend."
+                )
+            print("Prompt Guard weights are missing locally; downloading them now.")
             model_location = self.model_id
             local_files_only = False
+        else:
+            local_files_only = True
 
         self.tokenizer = AutoTokenizer.from_pretrained(
             model_location,
             local_files_only=local_files_only,
+            token=get_token(),
         )
 
         self.model = AutoModelForSequenceClassification.from_pretrained(
             model_location,
             local_files_only=local_files_only,
+            token=get_token(),
         )
 
         self.model.to(self.device)
