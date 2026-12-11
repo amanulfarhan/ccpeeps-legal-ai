@@ -70,11 +70,20 @@ class LegalQAPipeline:
             api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
             if not api_key:
                 raise ValueError("GOOGLE_API_KEY or GEMINI_API_KEY is missing.")
+            model_name = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+            llm_options: dict[str, Any] = {}
+            if model_name.casefold().startswith(("gemini-3", "gemini-4")):
+                # Keep interactive responses quick while retaining the
+                # schema-constrained tool-calling path used by LegalAgent.
+                llm_options["thinking_level"] = os.getenv(
+                    "GEMINI_THINKING_LEVEL", "low"
+                )
             llm = ChatGoogleGenerativeAI(
-                model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
+                model=model_name,
                 google_api_key=api_key,
-                timeout=float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "120")),
+                timeout=float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "45")),
                 max_retries=1,
+                **llm_options,
             )
             pipeline = cls(
                 retriever,

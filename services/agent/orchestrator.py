@@ -35,6 +35,31 @@ SCOPE_RESPONSES = {
     ),
 }
 
+_ORCHESTRATION_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "legal_intent_status": {
+            "type": "string",
+            "enum": [
+                "not_evaluated", "legal_question", "document_analysis",
+                "legal_follow_up", "conversational", "ambiguous", "out_of_scope",
+            ],
+        },
+        "document_context": {"type": "string"},
+        "evidence_status": {
+            "type": "string",
+            "enum": ["not_evaluated", "sufficient", "partial", "irrelevant", "no_evidence"],
+        },
+        "missing_information": {"type": "array", "items": {"type": "string"}},
+        "targeted_query": {"type": ["string", "null"]},
+        "retrieval_required": {"type": "boolean"},
+    },
+    "required": [
+        "legal_intent_status", "document_context", "evidence_status",
+        "missing_information", "targeted_query", "retrieval_required",
+    ],
+}
+
 
 class SearchLegalDatabaseArgs(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
@@ -133,6 +158,25 @@ class LegalAgent:
         self.llm = llm
         self.search_fn = search_fn
         self.default_top_k = default_top_k
+
+    def _bind_search_tool(self, search_tool: StructuredTool) -> Any:
+        """Bind retrieval and use schema-constrained output where supported."""
+        model_name = getattr(self.llm, "model", None)
+        if (
+            isinstance(model_name, str)
+            and model_name.casefold().startswith("gemini-2.5")
+        ):
+            raise ValueError(
+                "This orchestration requires schema-constrained JSON with tool "
+                "calling. Use a compatible Gemini 3 or 4 model; Gemini 2.5 may "
+                "return unstructured terminal metadata."
+            )
+
+        return self.llm.bind_tools(
+            [search_tool],
+            response_mime_type="application/json",
+            response_json_schema=_ORCHESTRATION_RESPONSE_SCHEMA,
+        )
 
     @staticmethod
     def _content_text(content: Any) -> str:
@@ -278,9 +322,10 @@ class LegalAgent:
             ),
             args_schema=SearchLegalDatabaseArgs,
         )
-        tool_bound_llm = self.llm.bind_tools([search_tool])
+        tool_bound_llm = self._bind_search_tool(search_tool)
         messages = self._messages(request)
         terminal_summary: AgentOrchestrationSummary | None = None
+        format_repair_attempts = 0
 
         for turn in range(MAX_AGENT_MODEL_TURNS):
             response = tool_bound_llm.invoke(messages)
@@ -327,7 +372,25 @@ class LegalAgent:
 
             if not tool_calls:
                 if metadata is None:
-                    raise ValueError("The agent's decision or terminal response must be structured JSON.")
+                    if format_repair_attempts >= 1:
+                        raise ValueError(
+                            "The agent did not return valid structured orchestration JSON."
+                        )
+                    if turn + 1 >= MAX_AGENT_MODEL_TURNS:
+                        raise TimeoutError(
+                            "The legal agent exceeded its bounded model-turn limit."
+                        )
+                    format_repair_attempts += 1
+                    messages.append(HumanMessage(content=(
+                        "Your previous response was not valid structured orchestration JSON. "
+                        "Continue this same orchestration run. Return only one JSON object "
+                        "with legal_intent_status, document_context, evidence_status, "
+                        "missing_information, targeted_query, and retrieval_required. "
+                        "Do not include prose outside the JSON object. If retrieval is needed, "
+                        "you may call the existing search_legal_database tool; otherwise "
+                        "return the terminal JSON result."
+                    )))
+                    continue
                 if metadata.legal_intent_status == "not_evaluated":
                     raise ValueError("The agent must classify legal intent before continuing.")
                 if metadata.legal_intent_status == "out_of_scope":

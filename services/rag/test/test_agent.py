@@ -42,12 +42,15 @@ class _BoundLLM:
 
 
 class _LLM:
-    def __init__(self, responses):
+    def __init__(self, responses, model=None):
         self.bound = _BoundLLM(responses)
         self.tools = None
+        self.model = model
+        self.bind_kwargs = None
 
-    def bind_tools(self, tools):
+    def bind_tools(self, tools, **kwargs):
         self.tools = tools
+        self.bind_kwargs = kwargs
         return self.bound
 
 
@@ -135,6 +138,11 @@ def test_agent_registers_one_tool_and_uses_terminal_metadata_without_extra_call(
     )
 
     assert [tool.name for tool in llm.tools] == ["search_legal_database"]
+    assert llm.bind_kwargs["response_mime_type"] == "application/json"
+    assert llm.bind_kwargs["response_json_schema"]["required"] == [
+        "legal_intent_status", "document_context", "evidence_status",
+        "missing_information", "targeted_query", "retrieval_required",
+    ]
     assert llm.bound.invocations == 1
     assert result.summary.legal_intent_status == "document_analysis"
     assert result.summary.evidence_status == "not_evaluated"
@@ -142,6 +150,49 @@ def test_agent_registers_one_tool_and_uses_terminal_metadata_without_extra_call(
     context = llm.bound.messages[0][-1].content
     assert "[no question supplied]" in context[0]["text"]
     assert base64.b64decode(context[1]["data"]) == pdf
+
+
+def test_gemini_25_fails_fast_with_clear_schema_compatibility_error():
+    llm = _LLM(
+        [],
+        model="gemini-2.5-flash",
+    )
+
+    with pytest.raises(ValueError, match="Use a compatible Gemini 3 or 4 model"):
+        LegalAgent(llm, lambda *_args: []).invoke(_request())
+
+    assert llm.tools is None
+    assert llm.bound.invocations == 0
+
+
+def test_agent_repairs_one_unstructured_terminal_response_in_same_run():
+    llm = _LLM([
+        _response("I can help with that legal question."),
+        _response(_metadata(intent="legal_question")),
+    ])
+
+    result = LegalAgent(
+        llm, lambda *_args: pytest.fail("retrieval was not requested")
+    ).invoke(_request())
+
+    assert result.summary.legal_intent_status == "legal_question"
+    assert llm.bound.invocations == 2
+    assert len(llm.tools) == 1
+    assert llm.tools[0].name == "search_legal_database"
+    repair_message = llm.bound.messages[1][-1]
+    assert "not valid structured orchestration JSON" in repair_message.content
+
+
+def test_agent_rejects_repeated_unstructured_response_after_one_repair():
+    llm = _LLM([
+        _response("I can help with that legal question."),
+        _response("Here is a normal answer, not JSON."),
+    ])
+
+    with pytest.raises(ValueError, match="valid structured orchestration JSON"):
+        LegalAgent(llm, lambda *_args: []).invoke(_request())
+
+    assert llm.bound.invocations == 2
 
 
 def test_agent_passes_original_question_and_history_to_gemini():
