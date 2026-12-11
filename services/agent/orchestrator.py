@@ -66,6 +66,10 @@ class SearchLegalDatabaseArgs(BaseModel):
     top_k: StrictInt | None = Field(default=None, ge=0, le=MAX_TOP_K)
 
 
+class IPCBNSConversionArgs(BaseModel):
+    section_number: str = Field(min_length=1, max_length=20)
+
+
 class AgentOrchestrationSummary(BaseModel):
     """Structured terminal metadata returned by the agent itself."""
 
@@ -141,26 +145,31 @@ class AgentRunResult:
     evidence_assessments: list[dict[str, Any]]
     retrieved_chunks: list[dict[str, Any]]
     sources: list[dict[str, Any]]
+    conversion_results: list[dict[str, Any]]
 
 
 class LegalAgent:
-    """A bounded Gemini tool loop exposing only the existing legal search tool."""
+    """A bounded Gemini tool loop for legal search and section conversion."""
 
     def __init__(
         self,
         llm: Any,
         search_fn: Callable[[str, int], list[dict[str, Any]]],
         *,
+        conversion_fn: Callable[..., dict[str, Any]] | None = None,
         default_top_k: int = DEFAULT_TOP_K,
     ):
         if type(default_top_k) is not int or not 0 <= default_top_k <= MAX_TOP_K:
             raise ValueError("default_top_k must be an integer from 0 to 15.")
         self.llm = llm
         self.search_fn = search_fn
+        self.conversion_fn = conversion_fn
         self.default_top_k = default_top_k
 
-    def _bind_search_tool(self, search_tool: StructuredTool) -> Any:
-        """Bind retrieval and use schema-constrained output where supported."""
+    def _bind_search_tool(
+        self, search_tool: StructuredTool, extra_tools: list[StructuredTool] | None = None
+    ) -> Any:
+        """Bind agent tools and use schema-constrained output where supported."""
         model_name = getattr(self.llm, "model", None)
         if (
             isinstance(model_name, str)
@@ -173,7 +182,7 @@ class LegalAgent:
             )
 
         return self.llm.bind_tools(
-            [search_tool],
+            [search_tool, *(extra_tools or [])],
             response_mime_type="application/json",
             response_json_schema=_ORCHESTRATION_RESPONSE_SCHEMA,
         )
@@ -270,11 +279,13 @@ class LegalAgent:
     def invoke(self, request: AgentRequest) -> AgentRunResult:
         records: list[RetrievalRecord] = []
         evidence_assessments: list[dict[str, Any]] = []
+        conversion_results: list[dict[str, Any]] = []
         used_queries: set[str] = set()
         unique_chunks: list[dict[str, Any]] = []
         seen_chunk_ids: set[tuple[str, ...]] = set()
         executed_retrievals = 0
         total_returned_chunks = 0
+        called_conversions: set[str] = set()
         latest_intent: str | None = None
         latest_assessment: dict[str, Any] | None = None
         latest_decision: AgentOrchestrationSummary | None = None
@@ -322,7 +333,54 @@ class LegalAgent:
             ),
             args_schema=SearchLegalDatabaseArgs,
         )
-        tool_bound_llm = self._bind_search_tool(search_tool)
+        conversion_tools: list[StructuredTool] = []
+        conversion_tool_handlers: dict[str, Callable[[str], str]] = {}
+        if self.conversion_fn is not None:
+            def run_conversion(section_number: str, direction: str) -> str:
+                result = self.conversion_fn(
+                    section_number,
+                    direction=direction,
+                    response_language=request.response_language,
+                )
+                if not isinstance(result, dict):
+                    raise RuntimeError("The IPC/BNS conversion tool returned an invalid result.")
+                conversion_results.append(result)
+                return json.dumps(result, ensure_ascii=False, default=str)
+
+            def convert_ipc_to_bns(section_number: str) -> str:
+                return run_conversion(section_number, "ipc_to_bns")
+
+            def convert_bns_to_ipc(section_number: str) -> str:
+                return run_conversion(section_number, "bns_to_ipc")
+
+            conversion_tool_handlers = {
+                "convert_ipc_to_bns": convert_ipc_to_bns,
+                "convert_bns_to_ipc": convert_bns_to_ipc,
+            }
+            conversion_tools = [
+                StructuredTool.from_function(
+                    func=convert_ipc_to_bns,
+                    name="convert_ipc_to_bns",
+                    description=(
+                        "Find the official IPC-to-BNS correspondence for a section, "
+                        "retrieve the indexed text for both provisions, and compare them. "
+                        "Use this for explicit IPC-to-BNS conversion requests."
+                    ),
+                    args_schema=IPCBNSConversionArgs,
+                ),
+                StructuredTool.from_function(
+                    func=convert_bns_to_ipc,
+                    name="convert_bns_to_ipc",
+                    description=(
+                        "Find the official BNS-to-IPC correspondence for a section, "
+                        "retrieve the indexed text for both provisions, and compare them. "
+                        "Use this for explicit BNS-to-IPC conversion requests."
+                    ),
+                    args_schema=IPCBNSConversionArgs,
+                ),
+            ]
+
+        tool_bound_llm = self._bind_search_tool(search_tool, conversion_tools)
         messages = self._messages(request)
         terminal_summary: AgentOrchestrationSummary | None = None
         format_repair_attempts = 0
@@ -346,8 +404,8 @@ class LegalAgent:
                         latest_intent = decision
                     elif decision != latest_intent:
                         raise ValueError("The agent changed its legal-intent decision during the request.")
-                if decision == "out_of_scope" and executed_retrievals:
-                    raise ValueError("The agent marked a request out of scope after retrieval had run.")
+                if decision == "out_of_scope" and (executed_retrievals or conversion_results):
+                    raise ValueError("The agent marked a request out of scope after a legal tool had run.")
 
                 if executed_retrievals and metadata.evidence_status != "not_evaluated":
                     assessment = {
@@ -386,8 +444,9 @@ class LegalAgent:
                         "Continue this same orchestration run. Return only one JSON object "
                         "with legal_intent_status, document_context, evidence_status, "
                         "missing_information, targeted_query, and retrieval_required. "
-                        "Do not include prose outside the JSON object. If retrieval is needed, "
-                        "you may call the existing search_legal_database tool; otherwise "
+                        "Do not include prose outside the JSON object. If legal search is needed, "
+                        "you may call search_legal_database; for an explicit IPC/BNS section "
+                        "conversion, call the matching conversion tool; otherwise "
                         "return the terminal JSON result."
                     )))
                     continue
@@ -434,30 +493,66 @@ class LegalAgent:
                 for call in tool_calls:
                     messages.append(self._tool_error(call, turn, "retrieval_forbidden_for_out_of_scope"))
                 continue
-            if not decision_metadata.retrieval_required:
-                for call in tool_calls:
-                    messages.append(self._tool_error(call, turn, "retrieval_not_authorized"))
-                continue
-
             search_calls = [call for call in tool_calls if call.get("name") == "search_legal_database"]
+            conversion_calls = [
+                call for call in tool_calls
+                if call.get("name") in conversion_tool_handlers
+            ]
             if len(search_calls) > 1:
                 for call in tool_calls:
                     messages.append(self._tool_error(call, turn, "one_search_call_per_model_turn"))
                 continue
+            if len(conversion_calls) > 1:
+                for call in tool_calls:
+                    messages.append(self._tool_error(call, turn, "one_conversion_call_per_model_turn"))
+                continue
+            if search_calls and conversion_calls:
+                for call in tool_calls:
+                    messages.append(self._tool_error(call, turn, "use_one_tool_type_per_model_turn"))
+                continue
 
             for call in tool_calls:
-                if call.get("name") != "search_legal_database":
+                tool_name = call.get("name")
+                if tool_name == "search_legal_database":
+                    if not decision_metadata.retrieval_required:
+                        messages.append(self._tool_error(call, turn, "retrieval_not_authorized"))
+                        continue
+                    args = call.get("args")
+                    if not isinstance(args, dict):
+                        messages.append(self._tool_error(call, turn, "invalid_tool_arguments"))
+                        continue
+                    tool_result = execute_search(args, decision_metadata, decision)
+                    messages.append(ToolMessage(
+                        content=json.dumps(tool_result, ensure_ascii=False, default=str),
+                        tool_call_id=call.get("id") or f"retrieval-{len(records)}-{turn}",
+                        name="search_legal_database",
+                    ))
+                    continue
+
+                if tool_name not in conversion_tool_handlers:
                     messages.append(self._tool_error(call, turn, "tool_not_available"))
                     continue
+                if decision not in {"legal_question", "legal_follow_up"}:
+                    messages.append(self._tool_error(call, turn, "conversion_requires_legal_intent"))
+                    continue
                 args = call.get("args")
-                if not isinstance(args, dict):
+                section_number = args.get("section_number") if isinstance(args, dict) else None
+                if (
+                    not isinstance(section_number, str)
+                    or not section_number.strip()
+                    or len(section_number) > 20
+                ):
                     messages.append(self._tool_error(call, turn, "invalid_tool_arguments"))
                     continue
-                tool_result = execute_search(args, decision_metadata, decision)
+                if tool_name in called_conversions:
+                    messages.append(self._tool_error(call, turn, "conversion_direction_already_used"))
+                    continue
+                called_conversions.add(tool_name)
+                tool_result = conversion_tool_handlers[tool_name](section_number)
                 messages.append(ToolMessage(
-                    content=json.dumps(tool_result, ensure_ascii=False, default=str),
-                    tool_call_id=call.get("id") or f"retrieval-{len(records)}-{turn}",
-                    name="search_legal_database",
+                    content=tool_result,
+                    tool_call_id=call.get("id") or f"conversion-{len(conversion_results)}-{turn}",
+                    name=tool_name,
                 ))
         else:
             raise TimeoutError("The legal agent exceeded its bounded model-turn limit.")
@@ -516,6 +611,7 @@ class LegalAgent:
             evidence_assessments=evidence_assessments,
             retrieved_chunks=unique_chunks,
             sources=unique_chunks,
+            conversion_results=conversion_results,
         )
 
     def _execute_search(

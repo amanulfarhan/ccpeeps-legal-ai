@@ -30,6 +30,8 @@ load_dotenv(_PROJECT_ROOT / ".env", override=False)
 
 _pipeline = None
 _pipeline_init_lock = Lock()
+_converter = None
+_converter_init_lock = Lock()
 _answer_lock = Lock()
 
 _guardrails = None
@@ -343,6 +345,76 @@ def _get_pipeline():
     return _pipeline
 
 
+def _get_ipc_bns_converter():
+    """Initialize the exact IPC/BNS lookup only when the agent calls it."""
+    global _converter
+    if _converter is None:
+        with _converter_init_lock:
+            if _converter is None:
+                from services.rag.retrieval.ipc_bns_conversion import IPCBNSConversionService
+                _converter = IPCBNSConversionService.from_env()
+    return _converter
+
+
+def _convert_ipc_bns_section(
+    section_reference: str,
+    *,
+    direction: str,
+    response_language: str,
+) -> dict:
+    return _get_ipc_bns_converter().convert(
+        section_reference,
+        direction=direction,
+        response_language=response_language,
+    )
+
+
+def _conversion_tool_context(results: list[dict]) -> str | None:
+    if not results:
+        return None
+    compact_results = [
+        {
+            "direction": result.get("direction"),
+            "input_section": result.get("input_section"),
+            "mapping_found": result.get("mapping_found"),
+            "mapping_rows": result.get("mapping_rows", []),
+            "answer": result.get("answer"),
+        }
+        for result in results
+    ]
+    return json.dumps(compact_results, ensure_ascii=False, default=str)
+
+
+def _conversion_tool_sources(results: list[dict]) -> list[dict]:
+    sources: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for result in results:
+        for act_key in ("ipc_provisions", "bns_provisions"):
+            for provision in result.get(act_key, []):
+                content = provision.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                act = str(provision.get("act") or act_key.split("_")[0]).upper()
+                section = str(provision.get("section_number") or "")
+                source_url = str(provision.get("source_url") or "")
+                identity = (act, section, source_url)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                sources.append({
+                    "title": provision.get("document_title") or f"{act} Section {section}",
+                    "document_title": provision.get("document_title"),
+                    "source_url": provision.get("source_url"),
+                    "section_number": section,
+                    "section_title": provision.get("title"),
+                    "page_number": provision.get("page_number"),
+                    "end_page": provision.get("end_page"),
+                    "content": content,
+                    "jurisdiction": "India",
+                })
+    return sources
+
+
 def _get_guardrails():
     """Initialize the guardrails service once per process."""
     global _guardrails
@@ -358,6 +430,8 @@ async def lifespan(_app: FastAPI):
     yield
     if _pipeline is not None:
         _pipeline.close()
+    if _converter is not None:
+        _converter.close()
 
 
 app = FastAPI(
@@ -443,6 +517,7 @@ def ask_legal_question(
             agent_result = LegalAgent(
                 pipeline.llm,
                 pipeline.search_legal_database,
+                conversion_fn=_convert_ipc_bns_section,
             ).invoke(
                 AgentRequest(
                     original_question=question,
@@ -471,6 +546,8 @@ def ask_legal_question(
                     missing_information=agent_result.summary.missing_information,
                     legal_intent_status=agent_result.summary.legal_intent_status,
                     retrieval_attempted=agent_result.summary.retrieval_attempted,
+                    tool_context=_conversion_tool_context(agent_result.conversion_results),
+                    tool_sources=_conversion_tool_sources(agent_result.conversion_results),
                 )
 
         from services.agent.validation import validate_final_answer
