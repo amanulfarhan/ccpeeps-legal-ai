@@ -1,7 +1,7 @@
 
 from pathlib import Path
 
-from ..ingestion.pdf_extractor import extract_pdf_text
+from services.rag.ingestion.pdf_extractor import extract_pdf_text
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]

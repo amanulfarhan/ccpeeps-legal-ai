@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createClient } from "@/lib/supabase/client";
@@ -25,6 +25,29 @@ type ChatMessage = {
 };
 
 type Conversation = { id: string; title: string; updated_at: string };
+
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read the selected PDF."));
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result !== "string") {
+        reject(new Error("Could not read the selected PDF."));
+        return;
+      }
+      const comma = result.indexOf(",");
+      if (comma < 0) {
+        reject(new Error("Could not encode the selected PDF."));
+        return;
+      }
+      resolve(result.slice(comma + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 type MarkdownNode = {
   type: string;
@@ -154,9 +177,13 @@ export default function Home() {
   const [activeNav, setActiveNav] = useState("Legal Assistant");
   const [showSources, setShowSources] = useState(true);
   const [isSending, setIsSending] = useState(false);
+  const [selectedPdf, setSelectedPdf] = useState<File | null>(null);
+  const [attachmentError, setAttachmentError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [expandedSources, setExpandedSources] = useState<Set<string>>(() => new Set());
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const sendLock = useRef(false);
 
   async function refreshConversations() {
     const response = await fetch("/api/conversations", { cache: "no-store" });
@@ -196,6 +223,8 @@ export default function Home() {
     setMessages(initialMessages);
     setActiveConversationId(null);
     setQuestion("");
+    setSelectedPdf(null);
+    setAttachmentError("");
     setActiveNav("Legal Assistant");
     setExpandedSources(new Set());
     setSelectedSource(null);
@@ -209,6 +238,8 @@ export default function Home() {
     setActiveConversationId(id);
     setMessages(result.messages ?? []);
     setQuestion("");
+    setSelectedPdf(null);
+    setAttachmentError("");
     setExpandedSources(new Set());
     setSelectedSource(null);
     setSidebarOpen(false);
@@ -224,14 +255,22 @@ export default function Home() {
 
   async function sendQuestion(value = question) {
     const trimmed = value.trim();
-    if (!trimmed || isSending) return;
+    const attachedPdf = selectedPdf;
+    if ((!trimmed && !attachedPdf) || isSending || sendLock.current) return;
+    sendLock.current = true;
 
     const userMessageId = `${Date.now()}-user`;
     const answerMessageId = `${Date.now()}-assistant`;
 
     setMessages((previous) => [
       ...previous,
-      { id: userMessageId, role: "user", content: trimmed },
+      {
+        id: userMessageId,
+        role: "user",
+        content: attachedPdf
+          ? `${trimmed ? `${trimmed}\n\n` : ""}📄 ${attachedPdf.name}`
+          : trimmed,
+      },
       {
         id: answerMessageId,
         role: "assistant",
@@ -255,10 +294,22 @@ export default function Home() {
         setActiveConversationId(conversationId);
         setConversations((previous) => [createdResult.conversation, ...previous]);
       }
+      const document = attachedPdf
+        ? {
+            filename: attachedPdf.name,
+            mime_type: "application/pdf",
+            data_base64: await readFileAsBase64(attachedPdf),
+          }
+        : undefined;
       const response = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: trimmed, response_language: language, conversationId }),
+        body: JSON.stringify({
+          ...(trimmed ? { question: trimmed } : {}),
+          response_language: language,
+          conversationId,
+          ...(document ? { document } : {}),
+        }),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -276,6 +327,8 @@ export default function Home() {
         ),
       );
       await refreshConversations();
+      if (attachedPdf) setSelectedPdf(null);
+      setAttachmentError("");
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Something went wrong. Please try again.";
       setMessages((previous) =>
@@ -286,8 +339,104 @@ export default function Home() {
         ),
       );
     } finally {
+      sendLock.current = false;
       setIsSending(false);
     }
+  }
+
+  function selectPdf(file: File | undefined) {
+    if (!file) return;
+    const isPdf = file.name.toLowerCase().endsWith(".pdf") &&
+      (!file.type || file.type === "application/pdf");
+    if (!isPdf) {
+      setAttachmentError("Choose a PDF file.");
+      return;
+    }
+    if (file.size === 0) {
+      setAttachmentError("The selected PDF is empty.");
+      return;
+    }
+    if (file.size > MAX_PDF_BYTES) {
+      setAttachmentError("PDF files must be 10 MB or smaller.");
+      return;
+    }
+    setSelectedPdf(file);
+    setAttachmentError("");
+  }
+
+  function renderComposer(compact: boolean) {
+    return (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void sendQuestion();
+        }}
+        className={`${compact ? "mt-6" : "mt-9"} rounded-2xl border border-slate-200 bg-white p-3 shadow-lg shadow-slate-200/40 transition focus-within:border-indigo-300 focus-within:ring-4 focus-within:ring-indigo-50`}
+      >
+        <textarea
+          value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              void sendQuestion();
+            }
+          }}
+          placeholder={compact ? "Ask another question..." : "Ask a question about Indian law..."}
+          rows={compact ? 2 : 3}
+          className="w-full resize-none border-0 bg-transparent px-3 py-2 text-sm leading-6 outline-none placeholder:text-slate-400"
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,application/pdf"
+          className="hidden"
+          onChange={(event) => {
+            selectPdf(event.currentTarget.files?.[0]);
+            event.currentTarget.value = "";
+          }}
+        />
+        {selectedPdf && (
+          <div className="mx-2 mb-2 flex items-center justify-between rounded-lg border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+            <span className="min-w-0 truncate">📄 {selectedPdf.name}</span>
+            <button
+              type="button"
+              aria-label="Remove attached PDF"
+              disabled={isSending}
+              onClick={() => setSelectedPdf(null)}
+              className="ml-3 shrink-0 font-semibold text-indigo-700 hover:text-indigo-900 disabled:opacity-50"
+            >
+              Remove
+            </button>
+          </div>
+        )}
+        {(attachmentError || (selectedPdf && !isSending)) && (
+          <p role={attachmentError ? "alert" : undefined} className={`px-3 pb-2 text-xs ${attachmentError ? "text-red-600" : "text-slate-500"}`}>
+            {attachmentError || "PDF attached · Maximum 10 MB"}
+          </p>
+        )}
+        <div className="flex items-center justify-between border-t border-slate-100 pt-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isSending}
+              onClick={() => fileInputRef.current?.click()}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Attach PDF
+            </button>
+            {!compact && <p className="hidden px-2 text-[11px] text-slate-400 sm:block">Enter to send · Shift + Enter for a new line</p>}
+          </div>
+          <button
+            type="submit"
+            disabled={(!question.trim() && !selectedPdf) || isSending}
+            className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isSending ? "Uploading…" : compact ? "Send ↑" : "Ask ↑"}
+          </button>
+        </div>
+      </form>
+    );
   }
 
   return (
@@ -415,44 +564,8 @@ export default function Home() {
                   documents through one conversational interface.
                 </p>
 
-                {/* Question composer */}
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void sendQuestion();
-                  }}
-                  className="mt-9 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl shadow-slate-200/50 transition focus-within:border-indigo-300 focus-within:ring-4 focus-within:ring-indigo-50"
-                >
-                  <textarea
-                    value={question}
-                    onChange={(event) => setQuestion(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "Enter" &&
-                        !event.shiftKey
-                      ) {
-                        event.preventDefault();
-                        sendQuestion();
-                      }
-                    }}
-                    placeholder="Ask a question about Indian law..."
-                    rows={3}
-                    className="w-full resize-none border-0 bg-transparent px-3 py-2 text-sm leading-6 outline-none placeholder:text-slate-400"
-                  />
-
-                  <div className="flex items-center justify-between border-t border-slate-100 pt-3">
-                    <p className="px-2 text-[11px] text-slate-400 sm:text-xs">
-                      Enter to send · Shift + Enter for a new line
-                    </p>
-                    <button
-                      type="submit"
-                      disabled={!question.trim() || isSending}
-                      className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      {isSending ? "Thinking…" : <>Ask <span>↑</span></>}
-                    </button>
-                  </div>
-                </form>
+                {/* Question and PDF composer */}
+                {renderComposer(false)}
 
                 {/* Suggestions */}
                 <div className="mt-10">
@@ -631,39 +744,7 @@ export default function Home() {
                 ))}
               </div>
 
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void sendQuestion();
-                }}
-                className="mt-6 rounded-2xl border border-slate-200 bg-white p-3 shadow-lg shadow-slate-200/40"
-              >
-                <textarea
-                  value={question}
-                  onChange={(event) => setQuestion(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key === "Enter" &&
-                      !event.shiftKey
-                    ) {
-                      event.preventDefault();
-                      sendQuestion();
-                    }
-                  }}
-                  placeholder="Ask another question..."
-                  rows={2}
-                  className="w-full resize-none bg-transparent px-3 py-2 text-sm outline-none placeholder:text-slate-400"
-                />
-                <div className="flex justify-end border-t border-slate-100 pt-3">
-                  <button
-                    type="submit"
-                    disabled={!question.trim() || isSending}
-                    className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
-                  >
-                    {isSending ? "Thinking…" : "Send question ↑"}
-                  </button>
-                </div>
-              </form>
+              {renderComposer(true)}
             </div>
           )}
         </div>

@@ -1,23 +1,67 @@
 import { createClient } from "@/lib/supabase/server";
 
 const BACKEND_TIMEOUT_MS = 180_000;
+const MAX_REQUEST_BYTES = 15 * 1024 * 1024;
+
+class RequestBodyTooLargeError extends Error {}
+
+async function readJsonBody(request: Request): Promise<unknown> {
+  const reader = request.body?.getReader();
+  if (!reader) throw new SyntaxError("Request body is empty.");
+
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_REQUEST_BYTES) {
+        await reader.cancel();
+        throw new RequestBodyTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bodyBytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bodyBytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(bodyBytes)) as unknown;
+}
 
 export async function POST(request: Request) {
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
+    return Response.json({ error: "Request body exceeds the 15 MB limit." }, { status: 413 });
+  }
+
   let payload: unknown;
   try {
-    payload = await request.json();
-  } catch {
+    payload = await readJsonBody(request);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      return Response.json({ error: "Request body exceeds the 15 MB limit." }, { status: 413 });
+    }
     return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
   }
 
-  if (
-    !payload ||
-    typeof payload !== "object" ||
-    !("question" in payload) ||
-    typeof payload.question !== "string" ||
-    !payload.question.trim()
-  ) {
-    return Response.json({ error: "Enter a question to continue." }, { status: 400 });
+  if (!payload || typeof payload !== "object") {
+    return Response.json({ error: "Request body must be an object." }, { status: 400 });
+  }
+
+  const question = "question" in payload && typeof payload.question === "string"
+    ? payload.question.trim()
+    : "";
+  const documentPayload = "document" in payload ? payload.document : undefined;
+  const hasDocument = Boolean(documentPayload);
+  if (!question && !hasDocument) {
+    return Response.json({ error: "Enter a question or attach a PDF to continue." }, { status: 400 });
   }
 
   const conversationId = "conversationId" in payload && typeof payload.conversationId === "string"
@@ -27,7 +71,8 @@ export async function POST(request: Request) {
 
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return Response.json({ error: "Sign in required." }, { status: 401 });
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!user || !session?.access_token) return Response.json({ error: "Sign in required." }, { status: 401 });
 
   const { data: conversation } = await supabase
     .from("conversations")
@@ -36,14 +81,6 @@ export async function POST(request: Request) {
     .eq("user_id", user.id)
     .maybeSingle();
   if (!conversation) return Response.json({ error: "Conversation not found." }, { status: 404 });
-
-  const { data: history, error: historyError } = await supabase
-    .from("chat_messages")
-    .select("role, content")
-    .eq("conversation_id", conversationId)
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: true });
-  if (historyError) return Response.json({ error: "Could not load conversation history." }, { status: 500 });
 
   const responseLanguage =
     "response_language" in payload &&
@@ -55,11 +92,15 @@ export async function POST(request: Request) {
   try {
     const backendResponse = await fetch(`${backendUrl}/api/ask`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.access_token}`,
+      },
       body: JSON.stringify({
-        question: payload.question.trim(),
+        ...(question ? { question } : {}),
         response_language: responseLanguage,
-        history: (history ?? []).slice(-40),
+        conversation_id: conversationId,
+        ...(hasDocument ? { document: documentPayload } : {}),
       }),
       cache: "no-store",
       signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
@@ -82,19 +123,10 @@ export async function POST(request: Request) {
       : [];
     if (!answer) return Response.json({ error: "The RAG backend returned an invalid answer." }, { status: 502 });
 
-    const { error: userInsertError } = await supabase.from("chat_messages").insert({
-      conversation_id: conversationId, user_id: user.id, role: "user", content: payload.question.trim(),
-    });
-    if (userInsertError) return Response.json({ error: "The answer was generated but could not be saved." }, { status: 500 });
-    const { error: assistantInsertError } = await supabase.from("chat_messages").insert({
-      conversation_id: conversationId, user_id: user.id, role: "assistant", content: answer, sources,
-    });
-    if (assistantInsertError) return Response.json({ error: "The answer was generated but could not be saved." }, { status: 500 });
-
     const title = conversation.title === "New chat"
-      ? payload.question.trim().replace(/\s+/g, " ").slice(0, 60)
+      ? (question || "Document analysis").replace(/\s+/g, " ").slice(0, 60)
       : conversation.title;
-    await supabase.from("conversations").update({ title, updated_at: new Date().toISOString() })
+    await supabase.from("conversations").update({ title })
       .eq("id", conversationId).eq("user_id", user.id);
 
     return Response.json({ answer, sources });

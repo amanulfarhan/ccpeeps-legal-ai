@@ -1,2 +1,5 @@
 # Optional local dense embedding backend; installs PyTorch/FlagEmbedding dependencies
 FlagEmbedding
+# Keep the shared Prompt Guard, BGE and NeMo FastEmbed stack resolvable.
+transformers>=4.44.2,<5
+huggingface-hub>=0.20,<1.0

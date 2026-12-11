@@ -1,0 +1,5 @@
+
+rails:
+  input:
+    flows:
+      - check prompt injection

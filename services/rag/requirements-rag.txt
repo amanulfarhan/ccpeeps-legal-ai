@@ -3,3 +3,6 @@
 -r requirements-bge-m3.txt
 fastapi
 uvicorn[standard]
+PyJWT[crypto]>=2.10,<3
+langchain-core>=1.2,<2
+nemoguardrails==0.25.0

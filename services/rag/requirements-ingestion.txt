@@ -5,7 +5,7 @@ google-auth
 google-auth-httplib2
 httplib2
 google-genai
-langchain-google-genai
+langchain-google-genai>=4.6.0,<5
 python-dotenv
 psycopg[binary]
 
