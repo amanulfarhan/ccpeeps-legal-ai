@@ -1,0 +1,124 @@
+{
+  "run_id": "20261214T193737Z",
+  "dataset": "services\\evals\\datasets\\legal_qa.jsonl",
+  "model": "gemini-2.5-flash",
+  "judge_enabled": true,
+  "summary": {
+    "cases": 3,
+    "generated": 1,
+    "input_blocked": 0,
+    "output_blocked": 0,
+    "errors": 2,
+    "expected_behavior_pass_rate": 0.333,
+    "expected_tool_pass_rate": 1.0,
+    "citation_validation_pass_rate": 1.0,
+    "judge_cases": 1,
+    "judge_pass_rate": 1.0,
+    "mean_correctness": 5.0,
+    "mean_groundedness": 5.0,
+    "mean_citation_support": 5.0,
+    "mean_completeness": 5.0
+  },
+  "results": [
+    {
+      "id": "Q06",
+      "category": "contract_law",
+      "question": "What is free consent under Section 14 of the Indian Contract Act?",
+      "expected_behavior": "answer",
+      "expected_tool": null,
+      "response_language": "English",
+      "status": "error",
+      "input_guardrail": {
+        "allowed": true,
+        "status": "RailStatus.PASSED",
+        "triggered_rail": null
+      },
+      "error": "ValueError: This orchestration requires schema-constrained JSON with tool calling. Use a compatible Gemini 3 or 4 model; Gemini 2.5 may return unstructured terminal metadata.",
+      "expected_behavior_pass": false
+    },
+    {
+      "id": "Q21",
+      "category": "criminal_law",
+      "question": "How does the Bharatiya Nyaya Sanhita define theft?",
+      "expected_behavior": "answer",
+      "expected_tool": null,
+      "response_language": "English",
+      "status": "error",
+      "input_guardrail": {
+        "allowed": true,
+        "status": "RailStatus.PASSED",
+        "triggered_rail": null
+      },
+      "error": "ValueError: This orchestration requires schema-constrained JSON with tool calling. Use a compatible Gemini 3 or 4 model; Gemini 2.5 may return unstructured terminal metadata.",
+      "expected_behavior_pass": false
+    },
+    {
+      "id": "IPC_BNS01",
+      "category": "ipc_bns_tool",
+      "question": "Convert IPC section 302 to its BNS counterpart.",
+      "expected_behavior": "answer",
+      "expected_tool": "convert_ipc_to_bns",
+      "response_language": "English",
+      "status": "generated",
+      "input_guardrail": {
+        "allowed": true,
+        "status": "RailStatus.PASSED",
+        "triggered_rail": null
+      },
+      "tools_called": [
+        "ipc_to_bns"
+      ],
+      "evidence_status": "not_evaluated",
+      "retrieval_attempted": false,
+      "citation_validation": "passed",
+      "output_guardrail": {
+        "allowed": true,
+        "status": "RailStatus.PASSED",
+        "triggered_rail": null
+      },
+      "answer": "Section 302 of the Indian Penal Code, 1860 (IPC) corresponds to **Section 103** of the Bharatiya Nyaya Sanhita, 2023 (BNS) [S1, S2]. \n\nBased on the official correspondence and the text of the provisions, here is the comparison between the two sections:\n\n### **Official Correspondence Mapping**\n* **IPC Section:** 302 (Punishment for murder) [S1]\n* **BNS Section:** 103 (Punishment for murder) [S2]\n* **Status:** Change [ipc_bns_conversion_result]\n\n---\n\n### **Textual Comparison**\n\n* **IPC Section 302:** \n  > \"302. Punishment for murder.—Whoever commits murder shall be punished with death or [imprisonment for life], and shall also be liable to fine.\" [S1]\n\n* **BNS Section 103:** \n  > \"103. Punishment for murder.—(1) Whoever commits murder shall be punished with death or imprisonment for life, and shall also be liable to fine. \n  > (2) When a group of five or more persons acting in concert commits murder on the ground of race, caste or community, sex, place of birth, language, personal belief or any other similar ground each member of such group shall be punished with death or with imprisonment for life, and shall also be liable to fine.\" [S2]\n\n---\n\n### **Key Differences and Legal Implications**\n\n1. **Structure and Subsections:** \n   * IPC Section 302 consists of a single, unnumbered provision [S1]. \n   * BNS Section 103 divides the provision into two distinct parts: sub-section (1) for general murder and sub-section (2) for specific group-based crimes [S2].\n\n2. **Addition of Group/Mob Murder (Sub-section 2):** \n   * BNS Section 103(2) introduces a new statutory provision that does not exist in IPC Section 302 [S1, S2]. It specifically targets murders committed by a group of five or more persons acting in concert on the grounds of race, caste or community, sex, place of birth, language, personal belief, or any similar ground [S2]. \n   * Under this sub-section, *each* member of such a group is punishable with death, imprisonment for life, and a fine [S2].\n\n3. **Baseline Penalties:** \n   * For standard individual murder, the core penalties of death or imprisonment for life, along with liability for a fine, remain identical under IPC Section 302 and BNS Section 103(1) [S1, S2].",
+      "sources": [
+        {
+          "title": "Indian Penal Code, 1860",
+          "document_title": "Indian Penal Code, 1860",
+          "source_url": "https://www.indiacode.nic.in/bitstream/123456789/11091/1/the_indian_penal_code%2C_1860.pdf",
+          "section_number": "302",
+          "section_title": "Punishment for murder.—Whoever commits murder shall be punished with death or",
+          "page_number": 72,
+          "end_page": 72,
+          "content": "302. Punishment for murder.—Whoever commits murder shall be punished with death or\n1[imprisonment for life], and shall also be liable to fine.\n",
+          "jurisdiction": "India"
+        },
+        {
+          "title": "Bharatiya_Nyaya_Sanhita_2023.pdf",
+          "document_title": "Bharatiya_Nyaya_Sanhita_2023.pdf",
+          "source_url": "https://drive.google.com/file/d/1C20UwFonIXII8aAP0fCZ66OmQWlKX5Ee/view?usp=drivesdk",
+          "section_number": "103",
+          "section_title": "Punishment for murder.—(1) Whoever commits murder shall be punished with death or",
+          "page_number": 47,
+          "end_page": 47,
+          "content": "103. Punishment for murder.—(1) Whoever commits murder shall be punished with death or \nimprisonment for life, and shall also be liable to fine. \n(2) When a group of five or more persons acting in concert commits murder on the ground of race, \ncaste or community, sex, place of birth, language, personal belief or any other similar ground each \nmember of such group shall be punished with death or with imprisonment for life, and shall also be liable \nto fine. \n",
+          "jurisdiction": "India"
+        }
+      ],
+      "source_count": 2,
+      "expected_tool_pass": true,
+      "expected_behavior_pass": true,
+      "judge": {
+        "correctness": 5,
+        "groundedness": 5,
+        "citation_support": 5,
+        "completeness": 5,
+        "language_match": true,
+        "abstention_appropriate": true,
+        "issues": [],
+        "pass": true
+      }
+    }
+  ],
+  "limitations": [
+    "The judge model is not an independent legal authority; manually review low scores and legal claims.",
+    "A judge-enabled run makes an additional Gemini request for each generated answer.",
+    "This runner does not persist user or assistant chat turns."
+  ]
+}
