@@ -188,6 +188,44 @@ class LegalAgent:
         )
 
     @staticmethod
+    def _explicit_conversion_request(question: str | None) -> tuple[str, str] | None:
+        """Recognize direct section-conversion phrasing before generic retrieval planning."""
+        if not isinstance(question, str):
+            return None
+        if not re.search(
+            r"\b(?:convert|conversion|counterpart|equivalent|correspond(?:ence)?|mapping|map)\b",
+            question,
+            flags=re.I,
+        ):
+            return None
+
+        ipc = r"(?:IPC|Indian Penal Code)"
+        bns = r"(?:BNS|Bharatiya Nyaya Sanhita)"
+        section = r"(?P<section>\d{1,3}[A-Za-z]{0,2}(?:\(\d+\))?(?:\([A-Za-z]\))?)"
+        patterns = (
+            ("ipc", re.compile(rf"(?P<act>{ipc})\s+(?:(?:section|sec\.?)\s+)?{section}", re.I)),
+            ("ipc", re.compile(rf"(?:section|sec\.?)\s+{section}\s+(?:of\s+)?(?P<act>{ipc})\b", re.I)),
+            ("bns", re.compile(rf"(?P<act>{bns})\s+(?:(?:section|sec\.?)\s+)?{section}", re.I)),
+            ("bns", re.compile(rf"(?:section|sec\.?)\s+{section}\s+(?:of\s+)?(?P<act>{bns})\b", re.I)),
+        )
+        references: list[tuple[int, str, str]] = []
+        for act_name, pattern in patterns:
+            references.extend(
+                (match.start("act"), act_name, match.group("section"))
+                for match in pattern.finditer(question)
+            )
+        if not references:
+            return None
+
+        has_ipc = re.search(rf"\b{ipc}\b", question, flags=re.I)
+        has_bns = re.search(rf"\b{bns}\b", question, flags=re.I)
+        if not has_ipc or not has_bns:
+            return None
+        _position, source_act, section_number = min(references, key=lambda item: item[0])
+        tool_name = "convert_ipc_to_bns" if source_act == "ipc" else "convert_bns_to_ipc"
+        return tool_name, section_number
+
+    @staticmethod
     def _content_text(content: Any) -> str:
         if isinstance(content, str):
             return content
@@ -379,6 +417,35 @@ class LegalAgent:
                     args_schema=IPCBNSConversionArgs,
                 ),
             ]
+
+        explicit_conversion = self._explicit_conversion_request(request.original_question)
+        if explicit_conversion is not None and conversion_tools and request.pdf_bytes is None:
+            tool_name, section_number = explicit_conversion
+            conversion_tool = next(
+                tool for tool in conversion_tools if tool.name == tool_name
+            )
+            logger.info("Routing explicit IPC/BNS request through %s", tool_name)
+            conversion_tool.invoke({"section_number": section_number})
+            summary = AgentOrchestrationSummary(
+                legal_intent_status="legal_question",
+                evidence_status="not_evaluated",
+                retrieval_required=False,
+                retrieval_attempted=False,
+            )
+            return AgentRunResult(
+                original_question=request.original_question,
+                detected_language=request.detected_language,
+                retrieval_query=request.retrieval_query,
+                response_language=request.response_language,
+                conversation_history=request.conversation_history,
+                summary=summary,
+                scope_response=None,
+                retrieval_records=[],
+                evidence_assessments=[],
+                retrieved_chunks=[],
+                sources=[],
+                conversion_results=conversion_results,
+            )
 
         tool_bound_llm = self._bind_search_tool(search_tool, conversion_tools)
         messages = self._messages(request)

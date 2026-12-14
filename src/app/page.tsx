@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createClient } from "@/lib/supabase/client";
@@ -175,6 +175,10 @@ export default function Home() {
   const [displayName, setDisplayName] = useState("");
   const [language, setLanguage] = useState("English");
   const [activeNav, setActiveNav] = useState("Legal Assistant");
+  const [conversionOpen, setConversionOpen] = useState(false);
+  const [conversionDirection, setConversionDirection] = useState<"ipc_to_bns" | "bns_to_ipc">("ipc_to_bns");
+  const [conversionSection, setConversionSection] = useState("");
+  const [conversionError, setConversionError] = useState("");
   const [showSources, setShowSources] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [selectedPdf, setSelectedPdf] = useState<File | null>(null);
@@ -253,9 +257,9 @@ export default function Home() {
     }, 0);
   }
 
-  async function sendQuestion(value = question) {
+  async function sendQuestion(value = question, includeSelectedPdf = true) {
     const trimmed = value.trim();
-    const attachedPdf = selectedPdf;
+    const attachedPdf = includeSelectedPdf ? selectedPdf : null;
     if ((!trimmed && !attachedPdf) || isSending || sendLock.current) return;
     sendLock.current = true;
 
@@ -342,6 +346,22 @@ export default function Home() {
       sendLock.current = false;
       setIsSending(false);
     }
+  }
+
+  function submitConversion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const section = conversionSection.trim();
+    if (!/^\d{1,3}[A-Za-z]{0,2}(?:\(\d+\))?(?:\([A-Za-z]\))?$/.test(section)) {
+      setConversionError("Enter a section like 302, 304A, or 302(1).");
+      return;
+    }
+
+    const prompt = conversionDirection === "ipc_to_bns"
+      ? `Convert IPC section ${section} to its BNS counterpart.`
+      : `Convert BNS section ${section} to its IPC counterpart.`;
+    setConversionError("");
+    setConversionOpen(false);
+    void sendQuestion(prompt, false);
   }
 
   function selectPdf(file: File | undefined) {
@@ -527,6 +547,17 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4">
+            <button
+              type="button"
+              onClick={() => {
+                setConversionError("");
+                setConversionOpen(true);
+              }}
+              disabled={isSending}
+              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50 sm:text-sm"
+            >
+              Convert IPC ↔ BNS
+            </button>
             <label className="hidden text-xs text-slate-500 sm:block">
               Response language
             </label>
@@ -756,6 +787,49 @@ export default function Home() {
           </p>
         </footer>
       </section>
+
+      {conversionOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setConversionOpen(false);
+        }}>
+          <form onSubmit={submitConversion} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="mb-5 flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">IPC ↔ BNS section conversion</h2>
+                <p className="mt-1 text-sm text-slate-500">Look up a section using the official correspondence tool.</p>
+              </div>
+              <button type="button" aria-label="Close conversion form" onClick={() => setConversionOpen(false)} className="rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-100">✕</button>
+            </div>
+
+            <label className="mb-2 block text-sm font-medium text-slate-700" htmlFor="conversion-direction">Conversion direction</label>
+            <select
+              id="conversion-direction"
+              value={conversionDirection}
+              onChange={(event) => setConversionDirection(event.target.value as "ipc_to_bns" | "bns_to_ipc")}
+              className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-400"
+            >
+              <option value="ipc_to_bns">IPC to BNS</option>
+              <option value="bns_to_ipc">BNS to IPC</option>
+            </select>
+
+            <label className="mb-2 block text-sm font-medium text-slate-700" htmlFor="conversion-section">Section number</label>
+            <input
+              id="conversion-section"
+              autoFocus
+              value={conversionSection}
+              onChange={(event) => setConversionSection(event.target.value)}
+              placeholder="e.g. 302"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-400"
+            />
+            {conversionError && <p role="alert" className="mt-2 text-sm text-red-600">{conversionError}</p>}
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button type="button" onClick={() => setConversionOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
+              <button type="submit" disabled={isSending || !conversionSection.trim()} className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40">Convert section</button>
+            </div>
+          </form>
+        </div>
+      )}
     </main>
   );
 }
