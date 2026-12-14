@@ -28,3 +28,16 @@ def check_prompt_injection(text: str) -> bool:
         raise
 
     return not result["is_malicious"]
+
+
+@action(name="check_output_prompt_injection")
+def check_output_prompt_injection(text: str) -> bool:
+    """Reject assistant output that Prompt Guard classifies as injection-like."""
+    try:
+        detector = get_prompt_guard()
+        result = detector.detect(text)
+    except Exception:
+        logger.exception("Local Prompt Guard output check failed")
+        raise
+
+    return not result["is_malicious"]

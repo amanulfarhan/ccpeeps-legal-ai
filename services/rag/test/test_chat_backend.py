@@ -213,6 +213,9 @@ def test_successful_ask_runs_guardrails_then_pipeline_then_persistence(monkeypat
             calls.append(("guardrails", question))
             return {"allowed": True}
 
+        def check_output(self, _answer):
+            return {"allowed": True}
+
     class Pipeline:
         llm = object()
 
@@ -230,7 +233,7 @@ def test_successful_ask_runs_guardrails_then_pipeline_then_persistence(monkeypat
             evidence_status, missing_information, legal_intent_status, retrieval_attempted,
         ):
             calls.append(("pipeline", question, response_language, history))
-            return {"answer": "New answer", "sources": [{"title": "Act"}]}
+            return {"answer": "New answer [S1]", "sources": [{"title": "Act"}]}
 
     class AgentSummary:
         document_context = ""
@@ -285,7 +288,7 @@ def test_successful_ask_runs_guardrails_then_pipeline_then_persistence(monkeypat
         user_id=USER_ID,
     )
 
-    assert response == {"answer": "New answer", "sources": [{"title": "Act"}]}
+    assert response == {"answer": "New answer [S1]", "sources": [{"title": "Act"}]}
     assert [call[0] for call in calls] == [
         "history", "guardrails", "prepare_query", "agent_init", "agent",
         "pipeline", "persist"
@@ -303,6 +306,9 @@ def test_malayalam_question_is_checked_before_and_after_translation(monkeypatch)
     class Guardrails:
         def check_input(self, text):
             guardrail_inputs.append(text)
+            return {"allowed": True}
+
+        def check_output(self, _answer):
             return {"allowed": True}
 
     class Pipeline:
@@ -458,6 +464,9 @@ def test_out_of_scope_agent_result_skips_final_answer_and_persists_scope_respons
         def check_input(self, _text):
             return {"allowed": True}
 
+        def check_output(self, _answer):
+            return {"allowed": True}
+
     class Pipeline:
         llm = object()
 
@@ -556,6 +565,9 @@ def test_document_question_reaches_agent_and_final_generator(
     class Guardrails:
         def check_input(self, text):
             received.setdefault("guardrail_inputs", []).append(text)
+            return {"allowed": True}
+
+        def check_output(self, _answer):
             return {"allowed": True}
 
     class Pipeline:

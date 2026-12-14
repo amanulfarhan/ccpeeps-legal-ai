@@ -555,10 +555,42 @@ def ask_legal_question(
         try:
             validated_answer = validate_final_answer(answer_result)
         except ValueError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail="The legal assistant returned an invalid answer or citation.",
-            ) from exc
+            logger.warning("Final answer rejected by output guardrail: %s", exc)
+            validated_answer = {
+                "answer": (
+                    "I couldn't return this answer because it did not pass the "
+                    "final source and citation checks. Please try asking again."
+                ),
+                "sources": [],
+            }
+
+        output_validation = None
+        try:
+            with _guardrails_check_lock:
+                output_validation = _get_guardrails().check_output(
+                    validated_answer["answer"]
+                )
+        except Exception:
+            logger.exception("NeMo output guardrail failed")
+
+        if (
+            not isinstance(output_validation, dict)
+            or not output_validation.get("allowed", False)
+        ):
+            logger.warning(
+                "Final answer rejected by NeMo output rail: %s",
+                output_validation.get("triggered_rail")
+                if isinstance(output_validation, dict)
+                else "check_failed",
+            )
+            validated_answer = {
+                "answer": (
+                    "I couldn't return this answer because it did not pass "
+                    "the output safety check. Please try asking again."
+                ),
+                "sources": [],
+            }
+
         answer = validated_answer["answer"]
         sources = validated_answer["sources"]
 

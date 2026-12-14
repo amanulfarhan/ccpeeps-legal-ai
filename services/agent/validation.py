@@ -1,4 +1,4 @@
-"""Structural and source-label checks for the final LegalQAPipeline response."""
+"""Deterministic output checks for the final LegalQAPipeline response."""
 
 from __future__ import annotations
 
@@ -8,10 +8,11 @@ from services.agent.orchestrator import valid_citation_labels
 
 
 def validate_final_answer(result: Any) -> dict[str, Any]:
-    """Validate response shape and ensure cited S-labels exist in sources.
+    """Validate response shape and citation consistency before returning it.
 
-    This deliberately does not claim to verify legal grounding or language
-    quality; those require separately specified policy and validation.
+    This checks that source-backed answers cite at least one available source,
+    and that every cited source label exists. It does not prove that a source
+    supports a particular claim or assess language quality.
     """
     if not isinstance(result, dict):
         raise ValueError("LegalQAPipeline returned an invalid response structure.")
@@ -23,7 +24,11 @@ def validate_final_answer(result: Any) -> dict[str, Any]:
         raise ValueError("LegalQAPipeline returned invalid source metadata.")
 
     allowed_labels = {f"S{index}" for index in range(1, len(sources) + 1)}
-    invalid_labels = valid_citation_labels(answer) - allowed_labels
+    cited_labels = valid_citation_labels(answer)
+    if sources and not cited_labels:
+        raise ValueError("A source-backed answer must cite at least one source.")
+
+    invalid_labels = cited_labels - allowed_labels
     if invalid_labels:
         labels = ", ".join(sorted(invalid_labels))
         raise ValueError(f"Answer cites unavailable source labels: {labels}.")

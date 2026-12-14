@@ -3,3 +3,6 @@ rails:
   input:
     flows:
       - check prompt injection
+  output:
+    flows:
+      - check assistant output

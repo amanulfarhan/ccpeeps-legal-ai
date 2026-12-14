@@ -7,3 +7,12 @@ define subflow check prompt injection
   if not $is_safe
     bot refuse to respond
     stop
+
+
+define subflow check assistant output
+
+  $is_safe = execute check_output_prompt_injection(text=$bot_response)
+
+  if not $is_safe
+    bot refuse to respond
+    stop
