@@ -3,6 +3,16 @@ import { NextResponse, type NextRequest } from "next/server";
 
 export async function updateSession(request: NextRequest) {
   let response = NextResponse.next({ request });
+  const isLogin = request.nextUrl.pathname === "/login";
+  const isAuthCallback = request.nextUrl.pathname.startsWith("/auth/");
+
+  // These routes must remain reachable when Supabase is unavailable so a
+  // user can see the login page or complete an OAuth callback. Checking the
+  // user here adds a network request that cannot affect their access to them.
+  if (isLogin || isAuthCallback) {
+    return response;
+  }
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
@@ -26,17 +36,11 @@ export async function updateSession(request: NextRequest) {
   });
 
   const { data: { user } } = await supabase.auth.getUser();
-  const isLogin = request.nextUrl.pathname === "/login";
-  const isAuthCallback = request.nextUrl.pathname.startsWith("/auth/");
 
-  if (!user && !isLogin && !isAuthCallback) {
+  if (!user) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("next", request.nextUrl.pathname);
     return NextResponse.redirect(loginUrl);
-  }
-
-  if (user && isLogin) {
-    return NextResponse.redirect(new URL("/", request.url));
   }
 
   return response;
