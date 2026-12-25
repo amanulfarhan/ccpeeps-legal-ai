@@ -1,5 +1,7 @@
 # Legal AI pipeline architecture
 
+> **Historical audit:** This scenario review predates the current chat PDF upload and agent orchestration integration. Its implementation statuses below are no longer authoritative. For the current architecture and request flow, see the repository [README](../README.md).
+
 This document describes the code present in this repository at review time. It separates implemented behavior from partial service capabilities and missing application integration. A prompt existing in a source file does not mean the corresponding workflow is connected to the frontend.
 
 ## Status definitions

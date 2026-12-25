@@ -1,7 +1,8 @@
 
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
+import Image from "next/image";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createClient } from "@/lib/supabase/client";
@@ -26,21 +27,70 @@ type ChatMessage = {
 
 type Conversation = { id: string; title: string; updated_at: string };
 
-const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_ATTACHMENTS = 5;
+const SUPPORTED_MIME_TYPES = new Set([
+  "application/pdf",
+  "image/jpeg", "image/png", "image/webp", "image/gif",
+  "audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg", "audio/flac",
+  "audio/aac", "audio/mp4", "audio/webm",
+  "video/mp4", "video/webm", "video/quicktime",
+  "text/plain", "text/markdown", "text/csv", "application/json",
+]);
+const MIME_BY_EXTENSION: Record<string, string> = {
+  pdf: "application/pdf",
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif",
+  mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg", flac: "audio/flac", aac: "audio/aac",
+  mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm",
+  txt: "text/plain", md: "text/markdown", csv: "text/csv", json: "application/json",
+};
+
+function attachmentMimeType(file: File): string | null {
+  const providedType = file.type.trim().toLowerCase();
+  if (SUPPORTED_MIME_TYPES.has(providedType)) return providedType;
+  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return MIME_BY_EXTENSION[extension] ?? null;
+}
+
+function attachmentIcon(file: File): string {
+  const type = attachmentMimeType(file) ?? "";
+  if (type === "application/pdf") return "📄";
+  if (type.startsWith("image/")) return "🖼️";
+  if (type.startsWith("audio/")) return "🎧";
+  if (type.startsWith("video/")) return "🎬";
+  return "📎";
+}
+
+function AttachmentThumbnail({ file }: { file: File }) {
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!attachmentMimeType(file)?.startsWith("image/")) return;
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  return previewUrl ? (
+    <Image src={previewUrl} alt="Attached image preview" width={36} height={36} unoptimized className="h-9 w-9 rounded-md object-cover" />
+  ) : (
+    <span aria-hidden="true" className="text-base">{attachmentIcon(file)}</span>
+  );
+}
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read the selected PDF."));
+    reader.onerror = () => reject(new Error("Could not read the selected file."));
     reader.onload = () => {
       const result = reader.result;
       if (typeof result !== "string") {
-        reject(new Error("Could not read the selected PDF."));
+        reject(new Error("Could not read the selected file."));
         return;
       }
       const comma = result.indexOf(",");
       if (comma < 0) {
-        reject(new Error("Could not encode the selected PDF."));
+        reject(new Error("Could not encode the selected file."));
         return;
       }
       resolve(result.slice(comma + 1));
@@ -181,7 +231,7 @@ export default function Home() {
   const [conversionError, setConversionError] = useState("");
   const [showSources, setShowSources] = useState(true);
   const [isSending, setIsSending] = useState(false);
-  const [selectedPdf, setSelectedPdf] = useState<File | null>(null);
+  const [selectedAttachments, setSelectedAttachments] = useState<File[]>([]);
   const [attachmentError, setAttachmentError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [expandedSources, setExpandedSources] = useState<Set<string>>(() => new Set());
@@ -227,7 +277,7 @@ export default function Home() {
     setMessages(initialMessages);
     setActiveConversationId(null);
     setQuestion("");
-    setSelectedPdf(null);
+    setSelectedAttachments([]);
     setAttachmentError("");
     setActiveNav("Legal Assistant");
     setExpandedSources(new Set());
@@ -242,7 +292,7 @@ export default function Home() {
     setActiveConversationId(id);
     setMessages(result.messages ?? []);
     setQuestion("");
-    setSelectedPdf(null);
+    setSelectedAttachments([]);
     setAttachmentError("");
     setExpandedSources(new Set());
     setSelectedSource(null);
@@ -257,10 +307,10 @@ export default function Home() {
     }, 0);
   }
 
-  async function sendQuestion(value = question, includeSelectedPdf = true) {
+  async function sendQuestion(value = question, includeSelectedAttachments = true) {
     const trimmed = value.trim();
-    const attachedPdf = includeSelectedPdf ? selectedPdf : null;
-    if ((!trimmed && !attachedPdf) || isSending || sendLock.current) return;
+    const attachments = includeSelectedAttachments ? selectedAttachments : [];
+    if ((!trimmed && attachments.length === 0) || isSending || sendLock.current) return;
     sendLock.current = true;
 
     const userMessageId = `${Date.now()}-user`;
@@ -271,8 +321,8 @@ export default function Home() {
       {
         id: userMessageId,
         role: "user",
-        content: attachedPdf
-          ? `${trimmed ? `${trimmed}\n\n` : ""}📄 ${attachedPdf.name}`
+        content: attachments.length
+          ? `${trimmed ? `${trimmed}\n\n` : ""}${attachments.map((file) => `${attachmentIcon(file)} ${file.name}`).join("\n")}`
           : trimmed,
       },
       {
@@ -298,13 +348,15 @@ export default function Home() {
         setActiveConversationId(conversationId);
         setConversations((previous) => [createdResult.conversation, ...previous]);
       }
-      const document = attachedPdf
-        ? {
-            filename: attachedPdf.name,
-            mime_type: "application/pdf",
-            data_base64: await readFileAsBase64(attachedPdf),
-          }
-        : undefined;
+      const encodedAttachments = await Promise.all(attachments.map(async (file) => {
+        const mimeType = attachmentMimeType(file);
+        if (!mimeType) throw new Error(`${file.name} is not a supported file type.`);
+        return {
+          filename: file.name,
+          mime_type: mimeType,
+          data_base64: await readFileAsBase64(file),
+        };
+      }));
       const response = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -312,7 +364,7 @@ export default function Home() {
           ...(trimmed ? { question: trimmed } : {}),
           response_language: language,
           conversationId,
-          ...(document ? { document } : {}),
+          ...(encodedAttachments.length ? { attachments: encodedAttachments } : {}),
         }),
       });
       const result = await response.json();
@@ -331,7 +383,7 @@ export default function Home() {
         ),
       );
       await refreshConversations();
-      if (attachedPdf) setSelectedPdf(null);
+      if (attachments.length) setSelectedAttachments([]);
       setAttachmentError("");
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Something went wrong. Please try again.";
@@ -364,24 +416,53 @@ export default function Home() {
     void sendQuestion(prompt, false);
   }
 
-  function selectPdf(file: File | undefined) {
-    if (!file) return;
-    const isPdf = file.name.toLowerCase().endsWith(".pdf") &&
-      (!file.type || file.type === "application/pdf");
-    if (!isPdf) {
-      setAttachmentError("Choose a PDF file.");
-      return;
+  function addAttachments(incoming: File[]) {
+    let next = [...selectedAttachments];
+    let error = "";
+
+    for (const file of incoming) {
+      const mimeType = attachmentMimeType(file);
+      if (!mimeType) {
+        error = `${file.name} is not a supported file type.`;
+        continue;
+      }
+      if (file.size === 0) {
+        error = `${file.name} is empty.`;
+        continue;
+      }
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        error = `${file.name} is larger than 10 MB.`;
+        continue;
+      }
+      if (next.length >= MAX_ATTACHMENTS) {
+        error = `You can attach up to ${MAX_ATTACHMENTS} files.`;
+        break;
+      }
+      if (next.reduce((total, item) => total + item.size, 0) + file.size > MAX_ATTACHMENT_BYTES) {
+        error = "Attachments must total 10 MB or less.";
+        break;
+      }
+      next = [...next, file];
     }
-    if (file.size === 0) {
-      setAttachmentError("The selected PDF is empty.");
-      return;
-    }
-    if (file.size > MAX_PDF_BYTES) {
-      setAttachmentError("PDF files must be 10 MB or smaller.");
-      return;
-    }
-    setSelectedPdf(file);
-    setAttachmentError("");
+
+    setSelectedAttachments(next);
+    setAttachmentError(error);
+  }
+
+  function pasteImage(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const imageFiles = Array.from(event.clipboardData.items)
+      .filter((item) => item.type.startsWith("image/"))
+      .map((item, index) => {
+        const file = item.getAsFile();
+        if (!file) return null;
+        const extension = file.type === "image/jpeg" ? "jpg" : file.type.split("/")[1] || "png";
+        return new File([file], `pasted-image-${Date.now()}-${index + 1}.${extension}`, { type: file.type });
+      })
+      .filter((file): file is File => file !== null);
+
+    if (!imageFiles.length) return;
+    event.preventDefault();
+    addAttachments(imageFiles);
   }
 
   function renderComposer(compact: boolean) {
@@ -396,6 +477,7 @@ export default function Home() {
         <textarea
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
+          onPaste={pasteImage}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
@@ -409,30 +491,36 @@ export default function Home() {
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pdf,application/pdf"
+          accept=".pdf,application/pdf,image/jpeg,image/png,image/webp,image/gif,audio/mpeg,audio/wav,audio/ogg,audio/flac,audio/aac,audio/mp4,audio/webm,video/mp4,video/webm,video/quicktime,.txt,.md,.csv,.json"
+          multiple
           className="hidden"
           onChange={(event) => {
-            selectPdf(event.currentTarget.files?.[0]);
+            addAttachments(Array.from(event.currentTarget.files ?? []));
             event.currentTarget.value = "";
           }}
         />
-        {selectedPdf && (
-          <div className="mx-2 mb-2 flex items-center justify-between rounded-lg border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
-            <span className="min-w-0 truncate">📄 {selectedPdf.name}</span>
-            <button
-              type="button"
-              aria-label="Remove attached PDF"
-              disabled={isSending}
-              onClick={() => setSelectedPdf(null)}
-              className="ml-3 shrink-0 font-semibold text-indigo-700 hover:text-indigo-900 disabled:opacity-50"
-            >
-              Remove
-            </button>
+        {selectedAttachments.length > 0 && (
+          <div className="mx-2 mb-2 flex flex-wrap gap-2">
+            {selectedAttachments.map((file, index) => (
+              <div key={`${file.name}-${file.size}-${index}`} className="flex max-w-full items-center gap-2 rounded-lg border border-indigo-100 bg-indigo-50 px-2 py-1.5 text-xs text-indigo-950">
+                <AttachmentThumbnail file={file} />
+                <span className="max-w-48 truncate">{file.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${file.name}`}
+                  disabled={isSending}
+                  onClick={() => setSelectedAttachments((previous) => previous.filter((_, itemIndex) => itemIndex !== index))}
+                  className="ml-1 shrink-0 font-semibold text-indigo-700 hover:text-indigo-900 disabled:opacity-50"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
           </div>
         )}
-        {(attachmentError || (selectedPdf && !isSending)) && (
+        {(attachmentError || (selectedAttachments.length > 0 && !isSending)) && (
           <p role={attachmentError ? "alert" : undefined} className={`px-3 pb-2 text-xs ${attachmentError ? "text-red-600" : "text-slate-500"}`}>
-            {attachmentError || "PDF attached · Maximum 10 MB"}
+            {attachmentError || "Files attached · 10 MB total maximum"}
           </p>
         )}
         <div className="flex items-center justify-between border-t border-slate-100 pt-3">
@@ -441,15 +529,17 @@ export default function Home() {
               type="button"
               disabled={isSending}
               onClick={() => fileInputRef.current?.click()}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+              aria-label="Attach a file"
+              title="Attach a file"
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 text-2xl font-light text-slate-600 hover:bg-slate-50 disabled:opacity-50"
             >
-              Attach PDF
+              +
             </button>
-            {!compact && <p className="hidden px-2 text-[11px] text-slate-400 sm:block">Enter to send · Shift + Enter for a new line</p>}
+            {!compact && <p className="hidden px-2 text-[11px] text-slate-400 sm:block">PDF, images, audio, video, or text · Paste an image · Enter to send</p>}
           </div>
           <button
             type="submit"
-            disabled={(!question.trim() && !selectedPdf) || isSending}
+            disabled={(!question.trim() && selectedAttachments.length === 0) || isSending}
             className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {isSending ? "Uploading…" : compact ? "Send ↑" : "Ask ↑"}
@@ -595,7 +685,7 @@ export default function Home() {
                   documents through one conversational interface.
                 </p>
 
-                {/* Question and PDF composer */}
+                {/* Question and attachment composer */}
                 {renderComposer(false)}
 
                 {/* Suggestions */}

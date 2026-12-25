@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from io import BytesIO
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -89,16 +90,108 @@ class PDFRequest(BaseModel):
         return base64.b64decode(self.data_base64, validate=True)
 
 
+_SUPPORTED_ATTACHMENT_TYPES = {
+    "application/pdf",
+    "image/jpeg", "image/png", "image/webp", "image/gif",
+    "audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg", "audio/flac",
+    "audio/aac", "audio/mp4", "audio/webm",
+    "video/mp4", "video/webm", "video/quicktime",
+    "text/plain", "text/markdown", "text/csv", "application/json",
+}
+_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+_MAX_TOTAL_ATTACHMENT_BYTES = 10 * 1024 * 1024
+
+
+class AttachmentRequest(BaseModel):
+    """Validated, request-bound media bytes passed to Gemini."""
+
+    filename: str = Field(min_length=1, max_length=255)
+    mime_type: str = Field(min_length=1, max_length=100)
+    data_base64: str = Field(min_length=1, max_length=14_000_000)
+
+    @field_validator("filename")
+    @classmethod
+    def filename_is_a_basename(cls, value: str) -> str:
+        if "/" in value or "\\" in value or value in {".", ".."}:
+            raise ValueError("Attachment filename must not contain a path.")
+        return value
+
+    @field_validator("mime_type")
+    @classmethod
+    def mime_type_is_supported(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in _SUPPORTED_ATTACHMENT_TYPES:
+            raise ValueError("This attachment type is not supported.")
+        return normalized
+
+    @field_validator("data_base64")
+    @classmethod
+    def base64_is_valid_and_bounded(cls, value: str) -> str:
+        try:
+            contents = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("Attachment content must be valid base64.") from exc
+        if not contents:
+            raise ValueError("The selected attachment is empty.")
+        if len(contents) > _MAX_ATTACHMENT_BYTES:
+            raise ValueError("Each attachment must be 10 MB or smaller.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_content_matches_type(self):
+        contents = self.decoded_bytes()
+        if self.mime_type == "application/pdf":
+            PDFRequest(
+                filename=self.filename,
+                mime_type="application/pdf",
+                data_base64=self.data_base64,
+            )
+        elif self.mime_type.startswith("image/"):
+            try:
+                from PIL import Image
+
+                with Image.open(BytesIO(contents)) as image:
+                    actual = Image.MIME.get(image.format)
+                    image.verify()
+                if actual != self.mime_type:
+                    raise ValueError("Attachment content does not match its image type.")
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError("The selected image is not readable.") from exc
+        elif self.mime_type.startswith("text/") or self.mime_type == "application/json":
+            try:
+                contents.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise ValueError("Text attachments must use UTF-8 encoding.") from exc
+        return self
+
+    def decoded_bytes(self) -> bytes:
+        return base64.b64decode(self.data_base64, validate=True)
+
+
 class AskRequest(BaseModel):
     question: str | None = Field(default=None, min_length=1, max_length=4000)
     response_language: Literal["English", "Malayalam"] = "English"
     conversation_id: UUID
     document: PDFRequest | None = None
+    attachments: list[AttachmentRequest] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def require_question_or_document(self):
-        if not (self.question and self.question.strip()) and self.document is None:
-            raise ValueError("A question or a PDF document is required.")
+        if (
+            not (self.question and self.question.strip())
+            and self.document is None
+            and not self.attachments
+        ):
+            raise ValueError("A question or an attachment is required.")
+        if len(self.attachments) + int(self.document is not None) > 5:
+            raise ValueError("You can attach up to 5 files.")
+        total_bytes = sum(len(item.decoded_bytes()) for item in self.attachments)
+        if self.document is not None:
+            total_bytes += len(self.document.decoded_bytes())
+        if total_bytes > _MAX_TOTAL_ATTACHMENT_BYTES:
+            raise ValueError("Attachments must total 10 MB or less.")
         return self
 
 
@@ -466,7 +559,7 @@ def ask_legal_question(
     question = payload.question.strip() if payload.question else None
     if question == "":
         question = None
-    final_query = question or "Summarize the uploaded document."
+    final_query = question or "Describe or summarize the uploaded attachment."
 
     try:
         history = _get_conversation_history(
@@ -514,6 +607,21 @@ def ask_legal_question(
             else:
                 detected_language, retrieval_query = None, None
 
+            attachments = [
+                {
+                    "filename": attachment.filename,
+                    "mime_type": attachment.mime_type,
+                    "data": attachment.decoded_bytes(),
+                }
+                for attachment in payload.attachments
+            ]
+            if payload.document is not None:
+                attachments.append({
+                    "filename": payload.document.filename,
+                    "mime_type": payload.document.mime_type,
+                    "data": payload.document.decoded_bytes(),
+                })
+
             agent_result = LegalAgent(
                 pipeline.llm,
                 pipeline.search_legal_database,
@@ -525,7 +633,7 @@ def ask_legal_question(
                     detected_language=detected_language,
                     retrieval_query=retrieval_query,
                     response_language=payload.response_language,
-                    pdf_bytes=(payload.document.decoded_bytes() if payload.document else None),
+                    attachments=attachments,
                 )
             )
 
@@ -597,7 +705,9 @@ def ask_legal_question(
         _persist_chat_turn(
             payload.conversation_id,
             user_id,
-            question or f"Uploaded PDF: {payload.document.filename}",
+            question or "Uploaded attachments: " + ", ".join(
+                attachment["filename"] for attachment in attachments
+            ),
             answer,
             sources,
         )

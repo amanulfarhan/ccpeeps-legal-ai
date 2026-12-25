@@ -58,10 +58,16 @@ export async function POST(request: Request) {
   const question = "question" in payload && typeof payload.question === "string"
     ? payload.question.trim()
     : "";
-  const documentPayload = "document" in payload ? payload.document : undefined;
-  const hasDocument = Boolean(documentPayload);
-  if (!question && !hasDocument) {
-    return Response.json({ error: "Enter a question or attach a PDF to continue." }, { status: 400 });
+  const attachments = "attachments" in payload && Array.isArray(payload.attachments)
+    ? payload.attachments
+    : "document" in payload && payload.document
+      ? [payload.document]
+      : [];
+  if ("attachments" in payload && payload.attachments !== undefined && !Array.isArray(payload.attachments)) {
+    return Response.json({ error: "Attachments must be sent as a list." }, { status: 400 });
+  }
+  if (!question && attachments.length === 0) {
+    return Response.json({ error: "Enter a question or attach a supported file to continue." }, { status: 400 });
   }
 
   const conversationId = "conversationId" in payload && typeof payload.conversationId === "string"
@@ -100,7 +106,7 @@ export async function POST(request: Request) {
         ...(question ? { question } : {}),
         response_language: responseLanguage,
         conversation_id: conversationId,
-        ...(hasDocument ? { document: documentPayload } : {}),
+        ...(attachments.length ? { attachments } : {}),
       }),
       cache: "no-store",
       signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
