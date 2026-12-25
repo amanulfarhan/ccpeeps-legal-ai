@@ -4,6 +4,7 @@ import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 
+// Email sign-in, account creation, and Google OAuth share this form component.
 function LoginForm() {
   const searchParams = useSearchParams();
   const [mode, setMode] = useState<"login" | "signup">("login");

@@ -2,10 +2,13 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createClient } from "@/lib/supabase/client";
 
+// The chat screen owns conversation state, document attachments, and legal source display.
 type LegalSource = {
   title?: string | null;
   section_number?: string | null;
@@ -28,6 +31,7 @@ type Conversation = { id: string; title: string; updated_at: string };
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 
+// Read PDFs in the browser and send their bytes only to the authenticated app route.
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -56,6 +60,7 @@ type MarkdownNode = {
   children?: MarkdownNode[];
 };
 
+// Convert answer citation labels into links to the matching source cards.
 function sourceCitationPlugin(sourceIds: Set<string>, messageId: string) {
   return () => (tree: MarkdownNode) => {
     const visit = (node: MarkdownNode) => {
@@ -167,12 +172,15 @@ const initialMessages: ChatMessage[] = [
 ];
 
 export default function Home() {
+  // Session, conversation, composer, navigation, and source-panel state for the chat page.
   const [supabase] = useState(createClient);
+  const router = useRouter();
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState(initialMessages);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
+  const [isAdmin, setIsAdmin] = useState(false);
   const [language, setLanguage] = useState("English");
   const [activeNav, setActiveNav] = useState("Legal Assistant");
   const [conversionOpen, setConversionOpen] = useState(false);
@@ -189,6 +197,7 @@ export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sendLock = useRef(false);
 
+  // Conversation API helpers keep the sidebar history in sync with saved chats.
   async function refreshConversations() {
     const response = await fetch("/api/conversations", { cache: "no-store" });
     if (!response.ok) return;
@@ -205,6 +214,13 @@ export default function Home() {
       const profileName = [metadata.username, metadata.full_name, metadata.name]
         .find((value): value is string => typeof value === "string" && value.trim().length > 0);
       setDisplayName(profileName ?? user?.email?.split("@")[0] ?? "");
+      void fetch("/api/admin/ingest", { cache: "no-store" })
+        .then((adminResponse) => {
+          if (!cancelled) setIsAdmin(adminResponse.ok);
+        })
+        .catch(() => {
+          if (!cancelled) setIsAdmin(false);
+        });
       const response = await fetch("/api/conversations", { cache: "no-store" });
       if (!response.ok || cancelled) return;
       const result = await response.json();
@@ -223,6 +239,7 @@ export default function Home() {
     return () => { cancelled = true; };
   }, [supabase]);
 
+  // Chat actions load history, open source cards, and submit questions or PDFs.
   function startNewChat() {
     setMessages(initialMessages);
     setActiveConversationId(null);
@@ -348,6 +365,7 @@ export default function Home() {
     }
   }
 
+  // IPC/BNS conversion requests use the same authenticated legal Q&A flow.
   function submitConversion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const section = conversionSection.trim();
@@ -485,6 +503,14 @@ export default function Home() {
           <span className="text-lg">＋</span>
           New conversation
         </button>
+        {isAdmin && (
+          <Link
+            href="/admin/ingest"
+            className="mt-3 flex items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100"
+          >
+            Admin · Ingest documents
+          </Link>
+        )}
 <div className="mt-9">
           <div className="mb-3 flex items-center justify-between">
             <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">
@@ -521,7 +547,7 @@ export default function Home() {
           <div>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold">{displayName || "Signed in"}</p>
-              <button onClick={async () => { await supabase.auth.signOut(); window.location.assign("/login"); }} className="cursor-pointer text-xs text-slate-500 hover:text-indigo-700">Sign out</button>
+              <button onClick={async () => { await supabase.auth.signOut(); router.push("/login"); }} className="cursor-pointer text-xs text-slate-500 hover:text-indigo-700">Sign out</button>
             </div>
           </div>
         </div>

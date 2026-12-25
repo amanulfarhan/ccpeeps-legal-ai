@@ -1,4 +1,6 @@
 
+"""Detect Malayalam queries and translate them for English-language retrieval."""
+
 from langchain_core.messages import HumanMessage, SystemMessage
 
 

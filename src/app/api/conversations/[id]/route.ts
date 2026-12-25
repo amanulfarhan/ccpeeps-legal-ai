@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 
+// Read one conversation and its messages only when it belongs to the signed-in user.
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const supabase = await createClient();

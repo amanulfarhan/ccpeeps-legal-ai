@@ -1,3 +1,5 @@
+"""Detect statutory structure and split extracted legal text into chunks."""
+
 import re
 
 

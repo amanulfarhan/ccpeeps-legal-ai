@@ -1,8 +1,9 @@
-"""Read-only Google Drive access for legal PDF discovery and download."""
+"""Google Drive discovery and download plus the separate client used for PDF uploads."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
+from io import BytesIO
 import os
 from pathlib import Path
 import tempfile
@@ -11,11 +12,12 @@ from typing import Iterator
 from google.oauth2 import service_account
 from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseDownload
+from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 import httplib2
 
 
 DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 PDF_MIME_TYPE = "application/pdf"
 
@@ -111,3 +113,39 @@ class DriveClient:
         with tempfile.TemporaryDirectory(prefix="legal_pdf_") as directory:
             path = Path(directory) / "source.pdf"
             yield self.download(file_id, path)
+
+
+class DriveUploadClient:
+    """Create source PDFs in a configured folder without broad Drive access."""
+
+    def __init__(self, service):
+        self.service = service
+
+    @classmethod
+    def from_env(cls, *, env_file: str | Path | None = None, timeout: int = 120):
+        if env_file:
+            load_env_file(env_file)
+        credential_file = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+        if not credential_file or not Path(credential_file).is_file():
+            raise FileNotFoundError(
+                "Set GOOGLE_APPLICATION_CREDENTIALS to an accessible service-account JSON file."
+            )
+        credentials = service_account.Credentials.from_service_account_file(
+            credential_file, scopes=[DRIVE_FILE_SCOPE]
+        )
+        http = AuthorizedHttp(credentials, http=httplib2.Http(timeout=timeout))
+        return cls(build("drive", "v3", http=http, cache_discovery=False))
+
+    def upload_pdf(self, folder_id: str, filename: str, pdf_bytes: bytes) -> dict:
+        media = MediaIoBaseUpload(
+            BytesIO(pdf_bytes), mimetype=PDF_MIME_TYPE, resumable=False
+        )
+        result = self.service.files().create(
+            body={"name": filename, "mimeType": PDF_MIME_TYPE, "parents": [folder_id]},
+            media_body=media,
+            fields="id,name,mimeType,size,modifiedTime,md5Checksum,webViewLink,parents",
+            supportsAllDrives=True,
+        ).execute()
+        if not result.get("id") or not result.get("webViewLink"):
+            raise RuntimeError("Google Drive did not return the uploaded file ID and view URL.")
+        return result

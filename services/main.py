@@ -14,16 +14,17 @@ from typing import Literal
 from uuid import UUID
 
 import jwt
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, field_validator, model_validator
-from dotenv import load_dotenv
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from dotenv import dotenv_values, load_dotenv
 
 from services.guardrails.guardrails_service import GuardrailsService
 
 
 logger = logging.getLogger(__name__)
 
+# Load project settings and initialize shared service state once at import time.
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(_PROJECT_ROOT / ".env.local", override=False)
 load_dotenv(_PROJECT_ROOT / ".env", override=False)
@@ -33,6 +34,7 @@ _pipeline_init_lock = Lock()
 _converter = None
 _converter_init_lock = Lock()
 _answer_lock = Lock()
+_admin_ingestion_lock = Lock()
 
 _guardrails = None
 _guardrails_init_lock = Lock()
@@ -44,6 +46,7 @@ _jwks_client_lock = Lock()
 _ASYMMETRIC_JWT_ALGORITHMS = {"ES256", "RS256"}
 
 
+# Request schemas reject malformed PDFs and unsupported chat payloads before processing.
 class PDFRequest(BaseModel):
     """Inline request-bound PDF bytes; no path or remote URI is accepted."""
 
@@ -102,6 +105,7 @@ class AskRequest(BaseModel):
         return self
 
 
+# Authenticate the Supabase JWT first; admin authorization applies the separate UUID allowlist.
 def get_authenticated_user_id(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> UUID:
@@ -133,6 +137,140 @@ def get_authenticated_user_id(
             status_code=401, detail="Invalid access token.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+
+
+def require_admin_user_id(
+    user_id: UUID = Depends(get_authenticated_user_id),
+) -> UUID:
+    """Authorize only UUIDs explicitly configured by the service operator."""
+    # For local development, make the project file authoritative for this
+    # setting even when the server process inherited an older shell value.
+    local_admin_ids = dotenv_values(_PROJECT_ROOT / ".env.local").get("ADMIN_USER_IDS")
+    configured = (
+        local_admin_ids if local_admin_ids is not None else os.getenv("ADMIN_USER_IDS", "")
+    ).strip()
+    if not configured:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin access is not configured on the backend.",
+        )
+    try:
+        admin_ids = {UUID(value.strip()) for value in configured.split(",") if value.strip()}
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Backend admin allowlist contains an invalid user ID.",
+        ) from exc
+    if user_id not in admin_ids:
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    return user_id
+
+
+# Save a PDF to Drive, validate its extracted chunks, embed them, and write database records.
+def _ingest_uploaded_pdf(filename: str, pdf_bytes: bytes) -> dict:
+    """Save one uploaded PDF to Drive, then use the existing validated RAG path."""
+    drive_folder_id = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
+    if not drive_folder_id:
+        raise RuntimeError("GOOGLE_DRIVE_FOLDER_ID is required for admin ingestion.")
+
+    from services.rag.ingestion.document_mapping import (
+        build_legal_document_record,
+        legal_document_chunk_mapping,
+    )
+    from services.rag.ingestion.document_processor import process_drive_document
+    from services.rag.ingestion.drive_client import DriveClient, DriveUploadClient
+    from services.rag.ingestion.quality_selection import decide_chunk
+    from services.rag.ingestion.vector_store import (
+        SupabaseVectorStore,
+        connect_from_env,
+        inspect_schema,
+    )
+
+    source = DriveUploadClient.from_env().upload_pdf(
+        drive_folder_id, filename, pdf_bytes
+    )
+    logger.info("Admin uploaded legal PDF to Drive: %s", source.get("id"))
+
+    processed = process_drive_document(DriveClient.from_env(), source)
+    if not processed.get("validated"):
+        raise ValueError("PDF extraction or exact chunk validation did not pass.")
+    source_chunks = processed["chunks"]
+    if not source_chunks:
+        raise ValueError("The PDF did not produce any legal text chunks.")
+
+    warnings_by_index: dict[int, set[str]] = {}
+    for warning in processed["validation"].get("warnings", []):
+        chunk_index = warning.get("chunk_index")
+        if isinstance(chunk_index, int):
+            warnings_by_index.setdefault(chunk_index, set()).add(
+                str(warning.get("code") or "unknown_warning")
+            )
+    duplicate_spans: set[int] = set()
+    seen_spans: set[tuple[str, int | None, int | None]] = set()
+    for chunk in source_chunks:
+        span = (chunk["text"], chunk.get("start_page"), chunk.get("end_page"))
+        if span in seen_spans:
+            duplicate_spans.add(chunk["chunk_index"])
+        seen_spans.add(span)
+
+    analysis = processed["analysis"]
+    ocr_review_pages = set(analysis.get("ocr_review_pages", []))
+    chunks = []
+    for chunk in source_chunks:
+        decision = decide_chunk(
+            chunk,
+            body_start_page=analysis.get("body_start_page"),
+            ocr_review_pages=ocr_review_pages,
+            warning_codes=warnings_by_index.get(chunk["chunk_index"], set()),
+            same_text_same_span_duplicate=chunk["chunk_index"] in duplicate_spans,
+        )
+        if decision.status == "accepted":
+            chunks.append(chunk)
+    if not chunks:
+        raise ValueError("Quality selection found no chunks suitable for legal retrieval.")
+
+    pipeline = _get_pipeline()
+    embedder = pipeline.retriever.embedder
+    cache_path = _PROJECT_ROOT / "services" / "rag" / "processed" / "admin_ingestion" / "bge_cache.json"
+    embedding_rows = embedder.embed_chunks(chunks, cache_path=cache_path)
+    vectors = {row["chunk_index"]: row["embedding"] for row in embedding_rows}
+    if len(vectors) != len(chunks):
+        raise RuntimeError("Embedding output did not match the validated chunk set.")
+
+    connection = connect_from_env()
+    try:
+        schema = inspect_schema(connection)
+        connection.commit()
+        store = SupabaseVectorStore(
+            connection,
+            schema,
+            legal_document_chunk_mapping(),
+            vector_dimensions=embedder.dimensions,
+        )
+        errors = store.validate_schema()
+        if errors:
+            raise RuntimeError("Legal database schema check failed: " + "; ".join(errors))
+        result = store.upsert_source_document_chunks(
+            build_legal_document_record(source),
+            chunks,
+            vectors,
+            embedding_model=embedder.model_name,
+            validated=True,
+            user_approved=True,
+            dry_run=False,
+        )
+    finally:
+        connection.close()
+
+    return {
+        "filename": source["name"],
+        "source_url": source["webViewLink"],
+        "document_uuid": result["document_uuid"],
+        "document_created": result["document_created"],
+        "chunks_upserted": result["chunks_upserted"],
+        "chunks_reviewed": len(source_chunks),
+        "embedding_model": embedder.model_name,
+    }
 
     if header.get("alg") != algorithm:
         raise HTTPException(
@@ -185,6 +323,7 @@ def get_authenticated_user_id(
         ) from exc
 
 
+# Conversation persistence scopes stored turns to the authenticated user.
 def _get_conversation_history(
     conversation_id: UUID,
     user_id: UUID,
@@ -334,6 +473,7 @@ def _persist_chat_turn(
         ) from exc
 
 
+# Lazy service factories avoid loading models or opening database connections at import time.
 def _get_pipeline():
     """Initialize the Legal RAG pipeline once per process."""
     global _pipeline
@@ -425,6 +565,7 @@ def _get_guardrails():
     return _guardrails
 
 
+# FastAPI lifecycle cleanup and route handlers follow the service helpers above.
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     yield
@@ -442,6 +583,7 @@ app = FastAPI(
 )
 
 
+# Public health routes are followed by authenticated admin and chat endpoints.
 @app.get("/")
 def root():
     return {"message": "Legal AI backend is running"}
@@ -455,6 +597,57 @@ def health_check():
 @app.get("/api/health")
 def rag_health_check():
     return {"status": "ok", "service": "legal-rag"}
+
+
+@app.get("/api/admin/ingest")
+def admin_ingestion_access(_admin_user_id: UUID = Depends(require_admin_user_id)):
+    return {"allowed": True}
+
+
+@app.post("/api/admin/ingest")
+def admin_ingest_pdf(
+    file: UploadFile = File(...),
+    _admin_user_id: UUID = Depends(require_admin_user_id),
+):
+    filename = file.filename or ""
+    pdf_bytes = file.file.read(10 * 1024 * 1024 + 1)
+    if len(pdf_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="PDF must be 10 MB or smaller.")
+
+    try:
+        PDFRequest(
+            filename=filename,
+            data_base64=base64.b64encode(pdf_bytes).decode("ascii"),
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Select a readable, unencrypted PDF file no larger than 10 MB.",
+        ) from exc
+
+    if not _admin_ingestion_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail="Another admin ingestion is already running. Try again when it finishes.",
+        )
+    try:
+        with _answer_lock:
+            result = _ingest_uploaded_pdf(filename, pdf_bytes)
+        return {"status": "complete", **result}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Admin document ingestion failed")
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "The PDF could not be ingested. Check the Drive folder permissions, "
+                "legal database schema, and embedding model availability. If the file "
+                "was saved to Drive, verify its database rows before uploading it again."
+            ),
+        ) from exc
+    finally:
+        _admin_ingestion_lock.release()
 
 
 @app.post("/api/ask")

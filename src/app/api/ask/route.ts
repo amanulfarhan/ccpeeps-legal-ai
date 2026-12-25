@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 
+// Authenticate chat requests, enforce payload limits, call the RAG API, and save titles.
 const BACKEND_TIMEOUT_MS = 180_000;
 const MAX_REQUEST_BYTES = 15 * 1024 * 1024;
 

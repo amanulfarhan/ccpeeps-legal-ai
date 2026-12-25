@@ -1,3 +1,5 @@
+"""Read selectable PDF text page by page while preserving source page numbers."""
+
 from pathlib import Path
 import pymupdf
 

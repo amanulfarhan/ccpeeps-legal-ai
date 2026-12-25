@@ -1,4 +1,6 @@
 
+"""Extract PDF text and build validated legal chunks with page provenance."""
+
 from pathlib import Path
 from hashlib import sha256
 from typing import Any

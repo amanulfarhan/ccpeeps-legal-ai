@@ -1,105 +1,80 @@
 # Legal AI pipeline architecture
 
-This document describes the code present in this repository at review time. It separates implemented behavior from partial service capabilities and missing application integration. A prompt existing in a source file does not mean the corresponding workflow is connected to the frontend.
+This document describes the current application paths, including the authenticated chat flow, chat-time PDF attachments, and administrator ingestion into the shared legal search corpus. These are separate workflows: attaching a PDF to a chat does not add it to the corpus.
 
-## Status definitions
+## 1. Normal chat request
 
-- **IMPLEMENTED**: the described step is connected and performed by the current application path.
-- **PARTIALLY IMPLEMENTED**: some code exists, but the end-to-end step is absent or only enforced by a model instruction.
-- **NOT IMPLEMENTED**: there is no connected implementation in the current application.
+```mermaid
+flowchart TD
+    A[Chat UI] --> B[Next.js POST /api/ask]
+    B --> C[Supabase user and conversation ownership]
+    C --> D[FastAPI POST /api/ask]
+    D --> E[Verify bearer JWT and conversation owner]
+    E --> F[Input guardrail]
+    F --> G[Language detection and retrieval query preparation]
+    G --> H[LegalAgent chooses bounded tools]
+    H --> I[LegalRetriever hybrid search]
+    H --> J[Optional IPC/BNS conversion]
+    I --> K[LegalQAPipeline answer generation]
+    J --> K
+    K --> L[Citation shape and output guardrails]
+    L --> M[Persist chat messages and sources]
+    M --> N[Return answer and sources to UI]
+```
 
-## Shared application path
+`src/app/page.tsx` posts questions, response language, conversation ID, and optionally a PDF to `src/app/api/ask/route.ts`. The Next.js route verifies the Supabase session and conversation ownership before forwarding the bearer token to FastAPI.
 
-The normal chat UI is `Home` in `src/app/page.tsx`. It creates or selects a conversation and posts `{ question, response_language, conversationId }` to the Next.js route `src/app/api/ask/route.ts`.
+`services/main.py` verifies the token against the configured Supabase signing algorithm and checks conversation ownership in Postgres. It runs the input guardrail, prepares the retrieval query, invokes `LegalAgent`, calls `LegalQAPipeline.answer`, validates source labels and output safety, and saves the user and assistant turns.
 
-That Next.js route:
+`services/agent/orchestrator.py` provides bounded Gemini tool calling. The agent can request legal retrieval and IPC/BNS conversion through registered tools. Python executes those tools and returns their results to Gemini. The model does not receive arbitrary database or shell access.
 
-1. Creates the existing Supabase server client and calls `supabase.auth.getUser()` and `getSession()`.
-2. Checks that the conversation belongs to the authenticated Supabase user.
-3. Sends `Authorization: Bearer <access_token>` and `{ question, response_language, conversation_id }` to FastAPI `POST /api/ask`.
-4. Converts backend errors to the route's error response and returns `{ answer, sources }` on success. It updates the conversation title when needed.
+`services/rag/retrieval/retrieval.py` performs semantic and keyword retrieval against the legal database, then fuses candidate rankings. `services/rag/retrieval/legal_qa.py` prepares retrieved passages and conversation context for final answer generation. Legal passages are labeled for citation; the deterministic output check confirms cited labels exist in returned sources, but does not prove each claim is supported by its cited passage.
 
-FastAPI `ask_legal_question` in `services/main.py` verifies the access token, loads the conversation only after checking its ownership against the verified user UUID, checks the user question with the existing input guardrail, calls `LegalQAPipeline.answer`, and persists the successful user and assistant messages to the existing `chat_messages` schema. It returns `{ answer, sources }`.
+For Malayalam input, `QueryTranslator` uses a script-count heuristic and translates the query for retrieval when it detects Malayalam. The original question remains the answer-generation question. This detector can misclassify transliterated or mixed-script text.
 
-`LegalQAPipeline.answer` in `services/rag/retrieval/legal_qa.py` owns the regular Legal RAG path. `LegalRetriever.hybrid_search` in `services/rag/retrieval/retrieval.py` performs the existing semantic and BM25 search with RRF ranking. The main prompt is `_LEGAL_SYSTEM_PROMPT` in `services/rag/retrieval/prompts.py`; the translation system prompt is in `services/rag/retrieval/query_translator.py`.
+## 2. Chat-time PDF attachment
 
-## Scenario 1: Normal English legal question
+The chat composer accepts a PDF up to 10 MB and can send it with a question or by itself. Next.js forwards the request to FastAPI, where `AskRequest` and `PDFRequest` validate the name, base64 bytes, PDF signature, readability, page count, and password protection.
 
-| Step | Status | Current implementation |
-|---|---|---|
-| Frontend component | **IMPLEMENTED** | `Home` in `src/app/page.tsx` accepts text, response-language selection, and an active conversation. It sends the question through the Next.js API route. |
-| Frontend API endpoint | **IMPLEMENTED** | `POST /api/ask` in `src/app/api/ask/route.ts` authenticates with Supabase, checks conversation ownership, and forwards the bearer token and question to FastAPI. |
-| Backend endpoint/function | **IMPLEMENTED** | FastAPI `POST /api/ask` calls `ask_legal_question` in `services/main.py`; authentication, history loading, input guardrails, and persistence surround the RAG call. |
-| Service and language handling | **IMPLEMENTED** | `LegalQAPipeline.answer` calls `QueryTranslator.detect_language`. ASCII English-dominant input is kept as the retrieval query. The detector is a script-count heuristic, not a language-model call. |
-| Prompt | **IMPLEMENTED** | The legal prompt in `services/rag/retrieval/prompts.py` is supplied as the system message. No translation prompt is invoked for English input. |
-| Retrieval | **IMPLEMENTED** | `LegalRetriever.hybrid_search` receives the original English question, with up to two previous user questions appended for retrieval context where available. It retains existing semantic + BM25 + RRF behavior. |
-| Gemini call | **IMPLEMENTED** | With retrieved chunks, `LegalQAPipeline.answer` invokes Gemini with prior conversation turns and one current human message containing the original question, requested response language, and current-turn labeled passages. If retrieval is empty and there is no history, the code returns a fixed insufficient-information response without Gemini. |
-| Response handling | **IMPLEMENTED** | FastAPI persists both messages and source metadata, returns answer and sources; the Next.js route updates the title and returns that response to the UI. |
+The PDF bytes are passed to the agent as request context. This is a request-scoped document analysis path. It does not store the original in Drive, create legal corpus rows, or make the PDF available to other conversations. The standalone `services/document_analysis/analyzer.py` is a separate service and is not the admin ingestion pipeline.
 
-## Scenario 2: Normal Malayalam legal question
+## 3. Administrator legal corpus ingestion
 
-| Step | Status | Current implementation |
-|---|---|---|
-| Frontend component | **IMPLEMENTED** | Same `Home` component and chat submission path as Scenario 1. Response language is selected separately from the question language. |
-| Frontend API endpoint | **IMPLEMENTED** | Same Next.js `POST /api/ask` route and bearer-token forwarding. |
-| Backend endpoint/function | **IMPLEMENTED** | Same authenticated FastAPI `ask_legal_question` path. |
-| Language detection and translation | **PARTIALLY IMPLEMENTED** | `QueryTranslator.detect_language` counts Malayalam Unicode-range characters versus ASCII letters. When Malayalam count is greater, `to_english` invokes Gemini using the translation prompt. This is a heuristic and can classify mixed-script or transliterated Malayalam as English. |
-| Prompt | **IMPLEMENTED** | The translation system prompt is used only to produce the English retrieval query. The normal Legal RAG system prompt remains the answer prompt. |
-| Retrieval | **IMPLEMENTED** | `LegalRetriever.hybrid_search` receives the English translation plus optional previous questions. The original Malayalam text is not replaced in the conversation message. |
-| Gemini answer call | **IMPLEMENTED** | Answer generation receives the original Malayalam question, retrieved English legal passages, history, and the independently selected response language. The same Gemini client is used for translation and answer generation, but translation output is not passed as the current question. |
-| Response handling | **IMPLEMENTED** | Same persistence and `{ answer, sources }` response handling as Scenario 1. Malayalam response generation is requested by the response-language instruction; it is not guaranteed by a separate language validator. |
+```mermaid
+flowchart TD
+    A[Admin selects one PDF] --> B[POST /api/admin/ingest]
+    B --> C[Next.js authenticates user and forwards bearer token]
+    C --> D[FastAPI verifies JWT and ADMIN_USER_IDS allowlist]
+    D --> E[Validate PDF and size]
+    E --> F[Save source PDF in configured Google Drive folder]
+    F --> G[Download source and extract, chunk, validate]
+    G --> H[Apply quality selection]
+    H --> I[Embed accepted chunks with BGE-M3]
+    I --> J[Inspect schema and transactionally store document/chunks]
+    J --> K[Report source link and stored chunk count]
+```
 
-## Scenario 3: Document upload without a question
+The chat sidebar exposes **Admin · Ingest documents** after `GET /api/admin/ingest` confirms access. Both the UI access check and upload request are authenticated, but the security decision is made by FastAPI: the verified Supabase user UUID must appear in backend-only `ADMIN_USER_IDS`. Adding a link or changing user-editable profile metadata does not grant admin access.
 
-| Step | Status | Current implementation |
-|---|---|---|
-| Frontend component/upload control | **NOT IMPLEMENTED** | `src/app/page.tsx` contains no document selection, upload, or attachment request. The chat request contains only text, response language, and conversation ID. |
-| Frontend/API upload endpoint | **NOT IMPLEMENTED** | There is no Next.js document API route or FastAPI upload endpoint. `/api/ask` does not accept a document field. |
-| Backend entry point | **PARTIALLY IMPLEMENTED** | `DocumentAnalyzer.analyze_pdf(pdf_path, question=None)` exists in `services/document_analysis/analyzer.py`, but it accepts a local filesystem path, not an uploaded HTTP file. No application route calls it. |
-| Document validation and extraction | **PARTIALLY IMPLEMENTED** | The analyzer checks path existence, `.pdf` suffix, nonempty bytes, and `%PDF-` prefix. It passes the PDF bytes to Gemini as a base64 file part; extraction is left to Gemini. There is no separate extraction/language-detection service. |
-| Prompt and service | **PARTIALLY IMPLEMENTED** | `DOCUMENT_ANALYSIS_PROMPT` is passed to Gemini with structured output `DocumentAnalysis`. It asks for a summary and document-grounded fields, with `retrieval_query` set to null when no question is supplied. The service clears that query as an application-level consistency rule. |
-| Retrieval | **NOT IMPLEMENTED** | `DocumentAnalyzer` does not call the legal knowledge-base retriever. No retrieval occurs in this scenario. |
-| Gemini call | **PARTIALLY IMPLEMENTED** | A standalone PDF analysis Gemini call is implemented when a caller invokes `analyze_pdf`. It is not connected to the frontend or FastAPI request path. |
-| Response handling | **PARTIALLY IMPLEMENTED** | The standalone service returns a `DocumentAnalysis` Pydantic model. There is no route or UI to return or display it. |
+FastAPI validates one PDF (maximum 10 MB) and saves it into `GOOGLE_DRIVE_FOLDER_ID` using a service account with permission to create files there. The existing read path then processes the Drive file, retaining the real Drive file ID and view link in document metadata. It runs `process_drive_document`, validation, the shared quality-selection decision rules, BGE-M3 embedding, live schema checks, and `SupabaseVectorStore.upsert_source_document_chunks`.
 
-## Scenario 4: Document upload with an English question
+Only accepted chunks enter legal retrieval. Chunks rejected or quarantined by the current per-document quality selection are not embedded or written. The current metadata behavior is conservative: document type is inferred from filename terms where possible, jurisdiction uses the existing title-prefix rule (a title starting with “Kerala” is `state`, otherwise `central`), and citations are not invented or treated as verified. PDF text extraction does not run OCR.
 
-| Step | Status | Current implementation |
-|---|---|---|
-| Frontend component/upload control | **NOT IMPLEMENTED** | The UI cannot attach a document to a question. |
-| Frontend/API upload endpoint | **NOT IMPLEMENTED** | No upload endpoint exists. The normal `/api/ask` contract contains no document field. |
-| Backend entry point | **PARTIALLY IMPLEMENTED** | A direct caller may pass a local PDF path and English `question` to `DocumentAnalyzer.analyze_pdf`. `ask_legal_question` does not call this service. |
-| Analysis and query generation | **PARTIALLY IMPLEMENTED** | The document prompt asks Gemini to analyze PDF content and generate an English `retrieval_query` combining document and question information. This is instruction-based generation, not independently validated language detection or query construction. |
-| Retrieval | **NOT IMPLEMENTED** | The returned query is not sent to `LegalRetriever`; no document-plus-knowledge-base retrieval operation is wired. |
-| Legal answer generation | **NOT IMPLEMENTED** | The document analyzer returns document analysis, not a grounded answer to the user's question. The regular Q&A service has no document context input. |
-| Response handling | **PARTIALLY IMPLEMENTED** | A standalone structured analysis object is returned to a direct service caller. No frontend or API response flow exists for it. |
+Ingestion is synchronous and the API permits one in-process ingestion at a time. Embedding can take several minutes. The PDF is stored in Drive before database storage, so a later extraction, model, or database failure may leave the original in Drive without searchable chunks. Each upload creates a new Drive ID; uploading the same PDF again is not content-deduplicated. Check Drive and database state before retrying a failed request. Cloud providers may impose request time limits shorter than the Next.js route's configured 15-minute timeout; deployments must account for that or move ingestion to a durable job queue.
 
-## Scenario 5: Document upload with a Malayalam question
+## 4. Data and service requirements
 
-| Step | Status | Current implementation |
-|---|---|---|
-| Frontend component/upload control | **NOT IMPLEMENTED** | No document attachment support exists in the UI. |
-| Frontend/API upload endpoint | **NOT IMPLEMENTED** | No upload route exists; `/api/ask` does not accept a PDF. |
-| Backend entry point | **PARTIALLY IMPLEMENTED** | `DocumentAnalyzer.analyze_pdf(local_pdf_path, question=...)` can be called directly, but is not connected to the FastAPI or frontend flow. |
-| Document/question language handling | **PARTIALLY IMPLEMENTED** | The document prompt instructs Gemini to interpret Malayalam PDF text and express the retrieval query in English. The analyzer has no dedicated document-language detector or Malayalam question translation method, and does not verify that generated query is English. |
-| Prompt and Gemini call | **PARTIALLY IMPLEMENTED** | The standalone analyzer supplies the PDF and question to Gemini with `DOCUMENT_ANALYSIS_PROMPT` and the `DocumentAnalysis` schema. It does not produce a legal answer. |
-| Retrieval | **NOT IMPLEMENTED** | No generated English query is passed into hybrid retrieval, and no document evidence is combined with retrieved legal passages. |
-| Legal answer and response handling | **NOT IMPLEMENTED** | There is no connected answer generation or UI/API response for the document-plus-question scenario. |
+- Chat history uses `public.conversations` and `public.chat_messages`, created by `supabase/migrations/202612040001_chat_history.sql` with row-level security.
+- Legal retrieval requires the separately provisioned `public.legal_documents` and `public.legal_chunks` schema. The chat migration does not create these tables.
+- Search and ingestion require BGE-M3 vectors of dimension 1,024. The legal chunk vector column and query embedder must match.
+- The backend needs a Gemini key/model and `SUPABASE_DB_URL` (or `DATABASE_URL`). It verifies user JWTs using the Supabase URL and configured signing algorithm.
+- Admin ingestion additionally needs `ADMIN_USER_IDS`, a service-account credential file, `GOOGLE_DRIVE_FOLDER_ID`, Drive create/read permission, and access to BGE-M3 weights.
+- Ingestion artifacts under `services/rag/processed/` are Git-ignored. A clean checkout needs an approved corpus import or a fresh ingestion run to populate a new client database.
 
-## What is needed for document + question support
+## 5. Related documentation
 
-The current standalone analyzer should remain separate until the product flow is specified and implemented. Supporting these scenarios would require, at minimum, a frontend upload contract, an authenticated upload/API entry point, file size/type/storage and lifecycle decisions, a call to `DocumentAnalyzer`, a defined path for its `retrieval_query` into legal retrieval, a grounding rule for combining document facts with legal passages, and a response contract/UI. None of those integrations is represented as implemented here. No endpoint or frontend behavior is proposed as already existing.
-
-## Focused test plan (not a test result)
-
-The following tests should be run once the relevant implementation is available. Items marked “not currently testable end to end” must not be reported as passing.
-
-| Scenario | Focused checks | Current relevant tests / coverage gap |
-|---|---|---|
-| Normal English legal question | Mock translator, retriever, and Gemini; assert no translation call, original question reaches Gemini once, response language is independent, passages and current-turn labels are included, response and persistence contract is preserved. | `services/rag/test/test_retrieval.py` has an English/no-translation test and response-language assertions. `services/rag/test/test_chat_backend.py` covers endpoint flow and persistence. No frontend component/API test is present. |
-| Normal Malayalam legal question | Mock translation; assert English output is sent to hybrid retrieval only, original Malayalam question reaches Gemini once, requested output language is preserved, and history/source labels remain correct. | `services/rag/test/test_retrieval.py` covers retrieval-vs-generation query separation. It does not establish translation quality; add human-reviewed translation examples separately. No frontend test is present. |
-| Document without question | Test PDF validation, analyzer structured output, `retrieval_query is None`, no retrieval call, and returned analysis fields. If an upload route is later added, test auth, upload validation and route response. | `services/document_analysis/test_analyzer.py` covers standalone validation and query clearing. Upload/API/UI path is not implemented and is not currently testable end to end. |
-| Document with English question | Test PDF + question passed to analyzer, English retrieval query contract, analyzer output, then (after integration exists) that query and document facts reach the intended retriever and answer generation exactly once. | Standalone analyzer tests cover prompt/schema/PDF input, but not English query semantics or retrieval integration. Document-plus-question end-to-end path is not implemented. |
-| Document with Malayalam question | Test Malayalam PDF/question cases, preservation of names/numbers/provisions, English retrieval query output, then (after integration exists) retrieval and answer context. Include mixed-language cases because current normal-query detection is heuristic. | No dedicated service test verifies Malayalam document/question language behavior. The standalone prompt instructs Gemini to translate the retrieval query, but the end-to-end path is not implemented. |
-
-Existing focused tests are not a substitute for all five scenario tests. The document cases requiring frontend/API/retrieval integration are currently not testable end to end.
+- [Client setup and deployment](CLIENT_SETUP_AND_DEPLOYMENT.md)
+- [Ingestion services](../services/rag/ingestion/README.md)
+- [Ingestion dataflow](../services/rag/ingestion/INGESTION_DATAFLOW.md)
+- [Prompt inventory](PROMPT_INVENTORY.md)
+- [LLM evaluation guide](../services/evals/README.md)

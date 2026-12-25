@@ -1,4 +1,6 @@
 
+"""Load NeMo Guardrails and check chat input and output for prompt injection."""
+
 from nemoguardrails import LLMRails, RailsConfig
 from nemoguardrails.rails.llm.options import RailType, RailStatus
 
@@ -12,6 +14,7 @@ CONFIG_PATH = "services/guardrails/config"
 
 
 class GuardrailsService:
+    """Own the configured guardrail runtime used by the chat API."""
 
     def __init__(self):
         config = RailsConfig.from_path(CONFIG_PATH)

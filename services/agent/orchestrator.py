@@ -24,6 +24,7 @@ MAX_RETRIEVAL_CALLS = 2
 MAX_TOP_K = 15
 DEFAULT_TOP_K = 10
 MAX_AGENT_MODEL_TURNS = 8
+# Keep the agent output contract explicit so terminal decisions and retrieval traces are validated.
 SCOPE_RESPONSES = {
     "English": (
         "I'm designed to assist with legal-related questions and document analysis. "
@@ -61,6 +62,7 @@ _ORCHESTRATION_RESPONSE_SCHEMA = {
 }
 
 
+# Typed request and result records form the boundary between model tool calls and application code.
 class SearchLegalDatabaseArgs(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
     top_k: StrictInt | None = Field(default=None, ge=0, le=MAX_TOP_K)
@@ -148,6 +150,7 @@ class AgentRunResult:
     conversion_results: list[dict[str, Any]]
 
 
+# The bounded tool loop plans legal intent, performs permitted retrieval or conversion, then returns evidence.
 class LegalAgent:
     """A bounded Gemini tool loop for legal search and section conversion."""
 

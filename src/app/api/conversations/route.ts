@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 
+// List and create conversation records belonging to the signed-in user.
 export async function GET() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();

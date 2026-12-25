@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 
+// Direct Supabase client used by the database health route.
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 

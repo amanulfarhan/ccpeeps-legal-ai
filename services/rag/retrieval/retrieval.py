@@ -116,6 +116,7 @@ def _topic_overlap_count(anchor_terms: set[str], text: Any) -> int:
     return len(anchor_terms & content_terms)
 
 
+# Candidate generation combines semantic and keyword search before ranking and source metadata shaping.
 class LegalRetriever:
     """Hybrid retriever that queries pgvector and PostgreSQL full-text search.
 

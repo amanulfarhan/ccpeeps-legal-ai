@@ -24,6 +24,7 @@ _LEGAL_SYSTEM_PROMPT = LEGAL_SYSTEM_PROMPT
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
+# Compose retrieval, language handling, and grounded answer generation for the API layer.
 class LegalQAPipeline:
     """Retrieve legal chunks and generate context-aware Gemini answers."""
 
