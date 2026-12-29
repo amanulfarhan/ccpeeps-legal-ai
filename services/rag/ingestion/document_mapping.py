@@ -1,4 +1,4 @@
-"""Safe mapping from Google Drive source identity to legal document UUIDs."""
+"""Safe mapping from document source identity to legal document UUIDs."""
 
 from __future__ import annotations
 
@@ -53,6 +53,8 @@ def build_legal_document_record(
     # These required database columns use an explicit unknown/unverified marker
     # rather than a guessed value or the schema's potentially misleading default.
     return {
+        "source_type": "google_drive",
+        "source_id": source_id,
         "title": title,
         "citation": metadata.get("citation"),
         "document_type": metadata.get("document_type") or "unknown",
@@ -65,6 +67,8 @@ def build_legal_document_record(
         "verification_status": metadata.get("verification_status") or "unverified",
         "source_drive_file_id": source_id,
         "ingestion_metadata": {
+            "source_type": "google_drive",
+            "source_id": source_id,
             "source_drive_file_id": source_id,
             "drive_file_name": source_name,
             "title_origin": title_origin,
@@ -74,38 +78,83 @@ def build_legal_document_record(
     }
 
 
+def build_uploaded_document_record(
+    *,
+    source_id: str,
+    source_name: str,
+    verified_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a DB-ready record for a PDF processed directly from an upload."""
+    if not isinstance(source_id, str) or not source_id.strip():
+        raise DocumentMappingError("A stable upload source ID is required.")
+    if not isinstance(source_name, str) or not source_name.strip():
+        raise DocumentMappingError("An uploaded PDF filename is required.")
+
+    metadata = verified_metadata or {}
+    title = metadata.get("title")
+    title_origin = "verified_metadata" if isinstance(title, str) and title.strip() else "upload_filename"
+    title = title.strip() if title_origin == "verified_metadata" else source_name
+    return {
+        "source_type": "direct_upload",
+        "source_id": source_id,
+        "title": title,
+        "citation": metadata.get("citation"),
+        "document_type": metadata.get("document_type") or "unknown",
+        "jurisdiction": infer_jurisdiction_from_title(title),
+        "language": metadata.get("language") or "unknown",
+        "source_url": metadata.get("source_url"),
+        "source_authority": metadata.get("source_authority"),
+        "version_label": metadata.get("version_label"),
+        "legal_status": metadata.get("legal_status") or "unknown",
+        "verification_status": metadata.get("verification_status") or "unverified",
+        "ingestion_metadata": {
+            "source_type": "direct_upload",
+            "source_id": source_id,
+            "source_name": source_name,
+            "title_origin": title_origin,
+            "jurisdiction_origin": "title_prefix_kerala_state_otherwise_central",
+            "source_hash_algorithm": "sha256",
+        },
+    }
+
+
 def map_chunks_to_document_uuid(
     chunks: list[dict[str, Any]],
     *,
     document_uuid: str | UUID,
-    source_drive_file_id: str,
+    source_drive_file_id: str | None = None,
+    source_id: str | None = None,
+    source_type: str = "google_drive",
 ) -> list[dict[str, Any]]:
-    """Replace the chunk's Drive-ID pseudo-document ID with its DB UUID.
+    """Replace a source-ID pseudo-document ID with its DB UUID.
 
-    The Drive ID is retained in per-chunk ingestion metadata and remains the
-    authoritative document lookup key in ``legal_documents``.
+    The source identity is retained in per-chunk ingestion metadata.
     """
     try:
         uuid_value = str(UUID(str(document_uuid)))
     except (ValueError, TypeError, AttributeError) as exc:
         raise DocumentMappingError("The legal_documents primary key must be a valid UUID.") from exc
-    if not isinstance(source_drive_file_id, str) or not source_drive_file_id.strip():
-        raise DocumentMappingError("source_drive_file_id is required when mapping chunks.")
+    resolved_source_id = source_id or source_drive_file_id
+    if not isinstance(resolved_source_id, str) or not resolved_source_id.strip():
+        raise DocumentMappingError("source_id is required when mapping chunks.")
     mapped = []
     for chunk in chunks:
         original_source_id = chunk.get("document_id")
-        if original_source_id not in (None, source_drive_file_id):
+        if original_source_id not in (None, resolved_source_id):
             raise DocumentMappingError(
                 f"Chunk {chunk.get('chunk_index')} has document_id {original_source_id!r}, "
-                f"which does not match source Drive ID {source_drive_file_id!r}."
+                f"which does not match source ID {resolved_source_id!r}."
             )
         row = deepcopy(chunk)
         row["document_id"] = uuid_value
         row["ingestion_metadata"] = {
             **(row.get("ingestion_metadata") if isinstance(row.get("ingestion_metadata"), dict) else {}),
-            "source_drive_file_id": source_drive_file_id,
+            "source_type": source_type,
+            "source_id": resolved_source_id,
             "source_chunk_document_id": original_source_id,
         }
+        if source_drive_file_id:
+            row["ingestion_metadata"]["source_drive_file_id"] = source_drive_file_id
         mapped.append(row)
     return mapped
 
@@ -141,7 +190,7 @@ def legal_document_chunk_mapping():
             field: field for field in (
                 "id", "title", "citation", "document_type", "jurisdiction", "language",
                 "source_url", "source_authority", "version_label", "legal_status",
-                "verification_status", "source_drive_file_id",
+                "verification_status", "source_drive_file_id", "source_type", "source_id",
             )
         },
         conflict_columns=("id",),

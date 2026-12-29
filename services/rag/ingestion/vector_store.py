@@ -245,35 +245,42 @@ class SupabaseVectorStore:
         return errors
 
     def _resolve_document_uuid_in_transaction(self, document_record: dict[str, Any]) -> tuple[str, bool]:
-        """Lookup or create by Drive ID while serializing concurrent pipeline runs.
+        """Lookup or create by generic source identity under a transaction lock.
 
-        Supabase currently has no UNIQUE constraint on source_drive_file_id.
-        A transaction-scoped advisory lock makes this lookup/insert idempotent
-        among writers that use this method, without changing the schema.
+        A transaction-scoped advisory lock makes retries idempotent for writers
+        using the generic source_type/source_id pair.
         """
         document_map = self.mapping.documents
-        drive_field = "source_drive_file_id"
-        drive_id = document_record.get(drive_field)
-        if not isinstance(drive_id, str) or not drive_id.strip():
-            raise ValueError("A non-empty source_drive_file_id is required to resolve a document UUID.")
-        drive_column = document_map.field_to_column.get(drive_field)
+        source_type = document_record.get("source_type")
+        source_id = document_record.get("source_id")
+        if not isinstance(source_type, str) or not source_type.strip():
+            raise ValueError("A non-empty source_type is required to resolve a document UUID.")
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise ValueError("A non-empty source_id is required to resolve a document UUID.")
+        source_type_column = document_map.field_to_column.get("source_type")
+        source_id_column = document_map.field_to_column.get("source_id")
         pk_column = document_map.field_to_column.get(self.mapping.document_primary_key_field)
         columns = self.schema.tables.get(document_map.table, {})
-        if not drive_column or drive_column not in columns:
-            raise ValueError("Document table mapping must include the inspected source_drive_file_id column.")
+        if not source_type_column or source_type_column not in columns:
+            raise ValueError("Document table mapping must include the inspected source_type column.")
+        if not source_id_column or source_id_column not in columns:
+            raise ValueError("Document table mapping must include the inspected source_id column.")
         if not pk_column or pk_column not in columns:
             raise ValueError("Document table mapping must include its inspected UUID primary key column.")
         table_sql = f"{_quote_identifier(self.schema.schema_name)}.{_quote_identifier(document_map.table)}"
-        drive_sql = _quote_identifier(drive_column)
+        source_type_sql = _quote_identifier(source_type_column)
+        source_id_sql = _quote_identifier(source_id_column)
         pk_sql = _quote_identifier(pk_column)
         with self.connection.cursor() as cursor:
-            # This lock is transaction-scoped. It serializes retries for this ID
-            # even though the inspected schema has no unique source-ID key.
-            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (drive_id,))
-            cursor.execute(f"SELECT {pk_sql} FROM {table_sql} WHERE {drive_sql} = %s FOR UPDATE", (drive_id,))
+            lock_key = f"{source_type}:{source_id}"
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock_key,))
+            cursor.execute(
+                f"SELECT {pk_sql} FROM {table_sql} WHERE {source_type_sql} = %s AND {source_id_sql} = %s FOR UPDATE",
+                (source_type, source_id),
+            )
             found = cursor.fetchall()
             if len(found) > 1:
-                raise ValueError(f"Multiple legal_documents rows already use source_drive_file_id {drive_id!r}.")
+                raise ValueError(f"Multiple legal_documents rows already use source identity {source_type}:{source_id}.")
             if found:
                 row = found[0]
                 document_uuid = row[0] if not isinstance(row, dict) else row[pk_column]
@@ -285,8 +292,8 @@ class SupabaseVectorStore:
                 and field in document_record
                 and document_map.field_to_column[field] in columns
             ]
-            if drive_field not in insert_fields:
-                raise ValueError("source_drive_file_id must be included in the mapped insert fields.")
+            if "source_type" not in insert_fields or "source_id" not in insert_fields:
+                raise ValueError("source_type and source_id must be included in the mapped insert fields.")
             db_columns = [document_map.field_to_column[field] for field in insert_fields]
             columns_sql = ", ".join(_quote_identifier(column) for column in db_columns)
             placeholders = ", ".join(["%s"] * len(insert_fields))
@@ -309,7 +316,7 @@ class SupabaseVectorStore:
         user_approved: bool = False,
         dry_run: bool = True,
     ) -> tuple[str, bool]:
-        """Resolve by Drive ID under the same explicit write gates as ingestion."""
+        """Resolve by source identity under the same explicit write gates as ingestion."""
         if not validated:
             raise RuntimeError("Document creation requires validated ingestion metadata.")
         if dry_run or not user_approved:
@@ -330,12 +337,11 @@ class SupabaseVectorStore:
         user_approved: bool = False,
         dry_run: bool = True,
     ) -> dict[str, Any]:
-        """Atomically resolve a document UUID and upsert its UUID-linked chunks.
+        """Atomically resolve a source UUID and upsert its UUID-linked chunks.
 
-        This is the source-aware write path. The Drive file ID is used only to
-        find/create ``legal_documents``; ``legal_chunks.document_id`` always
-        receives the resulting UUID. Callers must pass already validated
-        chunks and explicitly approve writes.
+        The source_type/source_id pair finds or creates ``legal_documents``;
+        ``legal_chunks.document_id`` always receives the resulting UUID.
+        Callers must pass already validated chunks and explicitly approve writes.
         """
         errors = self.validate_schema()
         if errors:
@@ -366,11 +372,15 @@ class SupabaseVectorStore:
 
         with self.connection.transaction():
             document_uuid, created = self._resolve_document_uuid_in_transaction(document_record)
-            drive_id = document_record["source_drive_file_id"]
+            source_type = document_record["source_type"]
+            source_id = document_record["source_id"]
+            drive_id = document_record.get("source_drive_file_id")
             linked_chunks = map_chunks_to_document_uuid(
                 source_chunks,
                 document_uuid=document_uuid,
                 source_drive_file_id=drive_id,
+                source_id=source_id,
+                source_type=source_type,
             )
             chunk_rows = [
                 map_chunk_to_database_row(

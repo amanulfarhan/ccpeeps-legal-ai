@@ -58,8 +58,8 @@ Use these values in `.env.local`:
 | `GEMINI_REQUEST_TIMEOUT_SECONDS` | Python Gemini calls | Optional timeout; example is 45 seconds for normal answers. |
 | `HF_TOKEN` | Prompt Guard model download | Needed if Hugging Face weights are not cached and the model requires gated access. It is read by Hugging Face tooling; keep it server-side. |
 | `RAG_API_URL` | Deployed Next.js app | Base URL of the Python service. Locally it defaults to `http://127.0.0.1:8000`. In cloud, use the backend's private service URL when the provider supports it. |
-| `GOOGLE_APPLICATION_CREDENTIALS` | Admin uploads and Google Drive ingestion | Filesystem path to a service-account JSON key. Only needed by ingestion jobs, not normal chat. On cloud, mount the secret file securely and point this variable at the mounted path. |
-| `GOOGLE_DRIVE_FOLDER_ID` | Admin uploads and Google Drive ingestion | Drive folder where source PDFs are stored. The service account needs permission to create files in this folder; share the folder with its service-account email. |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Staged Google Drive corpus ingestion | Filesystem path to a service-account JSON key. Not used by the admin PDF upload flow or normal chat. On cloud, mount the secret file securely and point this variable at the mounted path. |
+| `GOOGLE_DRIVE_FOLDER_ID` | Staged Google Drive corpus ingestion | Drive folder scanned by the separate batch ingestion tools. Not used by the admin PDF upload flow. |
 | `GOOGLE_DRIVE_FORCE_REPROCESS` | Optional batch ingestion | Set to `true` to reprocess already-seen Drive files. Leave `false` for normal resumable processing. |
 | `BGE_M3_MODEL_PATH` | Optional custom BGE-M3 location | Default is the Hugging Face model/cache location, with a local cache path used by the staged runner when present. Set only when weights are stored elsewhere. |
 | `LEGAL_CHUNK_OUTPUT_DIR` | Optional ingestion output location | Defaults to `services/rag/processed/legal_chunking/`, which is ignored by Git. |
@@ -70,46 +70,92 @@ The backend loads `.env.local` and then `.env` when run locally. Existing proces
 
 ## 4. Create and configure Supabase
 
-### 4.1 Create the project and apply chat migration
+### 4.1 Create the project and provision Postgres
 
-1. Create or select the client-owned Supabase project.
-2. Copy its Project URL and publishable key into `.env.local`.
-3. Open the Supabase SQL editor and run [`supabase/migrations/202612040001_chat_history.sql`](../supabase/migrations/202612040001_chat_history.sql).
-4. Confirm the migration created `public.conversations` and `public.chat_messages`. It enables row-level security and limits each authenticated user to their own conversations and messages.
-5. Copy the PostgreSQL connection string into `SUPABASE_DB_URL`. Keep this credential on the Python server only.
-6. Set `SUPABASE_JWT_ALGORITHM` to the signing algorithm shown in the Supabase project's Auth/JWT settings. The Python backend fetches public signing keys from the project's Auth JWKS endpoint for asymmetric algorithms.
+1. In the Supabase dashboard, create a project owned by the client. Save the database password; it cannot be recovered in plain text later. Choose the region closest to the Python backend.
+2. In **Project Settings → API**, copy the Project URL and publishable key into `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. These two values are used by the Next.js app.
+3. Open **SQL Editor** and run these files, in order:
+   - [`supabase/migrations/202612040001_chat_history.sql`](../supabase/migrations/202612040001_chat_history.sql) creates per-user conversations and messages with RLS policies.
+   - [`supabase/migrations/202612300000_legal_corpus_schema.sql`](../supabase/migrations/202612300000_legal_corpus_schema.sql) enables pgvector and creates the legal document and chunk tables with the columns, foreign keys, and uniqueness rules the backend expects. It enables RLS on corpus tables and gives browser roles no access.
+   - [`supabase/migrations/202612300001_generic_legal_document_sources.sql`](../supabase/migrations/202612300001_generic_legal_document_sources.sql) adds stable generic source identity and makes `source_url` optional for direct PDF uploads. On an empty new database the backfill updates zero rows; on an existing corpus it preserves Drive identities.
+   - [`services/rag/retrieval/hybrid_search_indexes.sql`](../services/rag/retrieval/hybrid_search_indexes.sql) creates the vector and full-text indexes used by legal search.
+4. In the dashboard's **Connect** panel, copy the PostgreSQL URI into `SUPABASE_DB_URL`. Use the direct connection for a persistent backend when its network supports IPv6. If the backend network is IPv4-only, use the **Session pooler** URI instead. Copy the exact host and username shown by Supabase; URL-encode special characters in the password. Keep this URI in the Python backend's secret environment only. Do not use the publishable key or a browser key as a PostgreSQL password. Supabase explains the [direct and pooler connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres).
+5. In **Project Settings → JWT Settings**, set `SUPABASE_JWT_ALGORITHM` to the active signing algorithm. For asymmetric signing (normally `ES256`), the backend validates tokens against the project's public JWKS endpoint. For `HS256`, also set backend-only `SUPABASE_JWT_SECRET` to the matching signing secret.
+6. Use the SQL checks below to confirm the schema and vector dimension before starting the services.
 
-The chat migration does **not** create `legal_documents` or `legal_chunks`. Those are separate legal corpus tables and must be provisioned from the approved legal-data schema and populated before legal answers can retrieve passages. The application does not automatically create or seed the legal database.
+The chat and legal corpus use the same Supabase Postgres database. The API runs database queries through the backend-only `SUPABASE_DB_URL`; the browser uses Supabase Auth and does not connect directly to the legal tables. `source_url` can be null for admin-uploaded PDFs because the uploaded original is processed temporarily and is not stored in Drive.
+
+| Table | What it stores | Required behavior |
+|---|---|---|
+| `public.conversations` | Conversation owner, title, and timestamps | RLS allows each signed-in user to manage their own conversations. |
+| `public.chat_messages` | User/assistant messages and JSON source metadata | RLS ties every message to a conversation owned by that same user. |
+| `public.legal_documents` | One row per source document and its citation/status metadata | `source_type` plus `source_id` uniquely identify a source; `source_url` may be null. |
+| `public.legal_chunks` | Accepted searchable text chunks, page/section fields, and vectors | `document_id` references `legal_documents.id`; `(document_id, chunk_index)` is unique; vectors are `vector(1024)`. |
+
+#### Verify the database setup
+
+Run this in SQL Editor. It should show both corpus tables, `vector(1024)`, RLS enabled, and the unique source/document chunk indexes:
+
+```sql
+SELECT table_name, column_name, data_type, udt_name, is_nullable
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name IN ('legal_documents', 'legal_chunks')
+ORDER BY table_name, ordinal_position;
+
+SELECT format_type(a.atttypid, a.atttypmod) AS embedding_type
+FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relname = 'legal_chunks'
+  AND a.attname = 'embedding'
+  AND NOT a.attisdropped;
+
+SELECT c.relname AS table_name, c.relrowsecurity AS rls_enabled
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relname IN ('conversations', 'chat_messages', 'legal_documents', 'legal_chunks')
+ORDER BY c.relname;
+
+SELECT indexname, tablename, indexdef
+FROM pg_indexes
+WHERE schemaname = 'public'
+  AND tablename IN ('legal_documents', 'legal_chunks')
+ORDER BY tablename, indexname;
+```
+
+If the vector extension is already installed in the `extensions` schema, the legal schema migration moves it to `public` because the current backend uses unqualified `vector` casts and the `vector_cosine_ops` operator class.
 
 ### 4.2 Provide the legal corpus
 
 The repository contains historical ingestion reports, but generated ingestion artifacts under `services/rag/processed/legal_chunking/` are Git-ignored. A clean Git checkout may therefore lack the chunks and quality-selection artifacts needed by `run_legal_corpus.py`.
 
-For a client handoff, agree on one of these routes:
+The migrations create empty legal tables; they do not copy the 47-document development corpus. To populate a new project, use one of these routes:
 
 - Deliver an approved database backup/export that includes the legal schema, documents, chunks, and 1,024-dimensional vectors; or
 - Securely transfer the complete, approved ingestion artifact directory and provide the client with Drive access and credentials so they can ingest it; or
 - Give the client the source PDFs and have them run the ingestion pipeline under their own data and service-account access.
 
-Do not put confidential source PDFs, generated chunk exports, service-account JSON, or database backups in a public Git repository. Confirm source-document redistribution rights before transferring corpus files.
+Do not put confidential source PDFs, generated chunk exports, service-account JSON, or database backups in a public Git repository. Confirm source-document redistribution rights before transferring corpus files. For a small initial corpus, use the admin page to upload each PDF; that flow needs no Google Drive credentials and retains only accepted chunks plus document metadata.
 
-If using the staged corpus runner, its `one` and `all` stages expect the prior quality-selection files and Drive metadata. They are not a one-command bootstrap from a clean clone. Follow [`services/rag/ingestion/README.md`](../services/rag/ingestion/README.md) and [`INGESTION_DATAFLOW.md`](../services/rag/ingestion/INGESTION_DATAFLOW.md), verify the approved artifacts exist, inspect the live schema, and complete a one-document pilot before the full corpus. The runner expects a 47-document curated selection in this checked-in code; do not use it unchanged for a different corpus.
+If using the staged corpus runner, its `one` and `all` stages expect the prior quality-selection files and Drive metadata. They are not a one-command bootstrap from a clean checkout. Follow [`services/rag/ingestion/README.md`](../services/rag/ingestion/README.md) and [`INGESTION_DATAFLOW.md`](../services/rag/ingestion/INGESTION_DATAFLOW.md), verify the approved artifacts exist, inspect the live schema, and complete a one-document pilot before the full corpus. The runner expects a 47-document curated selection in this checked-in code; do not use it unchanged for a different corpus.
 
 ### 4.3 Configure admin ingestion
 
 1. Create the client admin's account using the normal email or Google sign-in flow.
 2. Find that user's UUID in the client Supabase project's Auth users list.
 3. Set backend-only `ADMIN_USER_IDS` to that UUID. Multiple administrators can be comma-separated. Do not put the list in browser-visible variables.
-4. Configure the service-account JSON and `GOOGLE_DRIVE_FOLDER_ID`. The ingestion uploader uses Google's `drive.file` scope and must be allowed to create files in that folder. If the client's service-account or Drive policy does not allow this, do not enable the admin endpoint until an approved source-storage option is configured.
-5. Restart/redeploy the Python backend. Sign in as the allowlisted user; an **Admin · Ingest documents** link appears in the chat sidebar and opens `/admin/ingest`.
+4. Restart/redeploy the Python backend. Sign in as the allowlisted user; an **Admin · Ingest documents** link appears in the chat sidebar and opens `/admin/ingest`.
 
-The admin accepts one readable PDF up to 10 MB per request. It stores the original in Drive first, downloads it through the existing read path, extracts text, chunks and validates it, applies the existing quality-selection rules, creates BGE-M3 embeddings for accepted chunks, verifies the live legal database schema, and writes the document and chunks through the existing transactional vector-store method. Rejected/quarantined chunks are not added to retrieval. Scanned PDFs without extractable text are not OCR-processed. The panel reports how many reviewed chunks were stored and links the source in Drive.
+The admin accepts one readable PDF up to 10 MB per request. It processes the uploaded bytes in temporary local storage, extracts text, chunks and validates it, applies the existing quality-selection rules, creates BGE-M3 embeddings for accepted chunks, verifies the live legal database schema, and writes the document and chunks through the existing transactional vector-store method. Rejected/quarantined chunks are not added to retrieval. Scanned PDFs without extractable text are not OCR-processed. The original upload is not retained. SHA-256 bytes provide a stable source identity, so retrying the same PDF updates the existing source record.
 
-The ingestion request is synchronous and permits one in-process upload at a time. Large PDFs may take several minutes. Each upload creates a new Drive source and repeated uploads are not content-deduplicated. If a request fails or times out, check Drive and database state before retrying to avoid duplicate source records. The Next.js route has a 15-minute request timeout, but cloud providers can impose shorter limits; confirm the selected plan supports the request duration. For high-volume or production workloads, move ingestion to a durable background job queue before relying on long-running uploads.
+The ingestion request is synchronous and permits one in-process upload at a time. Large PDFs may take several minutes. The Next.js route has a 15-minute request timeout, but cloud providers can impose shorter limits; confirm the selected plan supports the request duration. For high-volume or production workloads, move ingestion to a durable background job queue before relying on long-running uploads.
 
 ### 4.4 Search indexes
 
-Once the legal tables exist with a pgvector `embedding` column, inspect their type and dimension. The runtime expects BGE-M3 vectors of dimension 1,024. The SQL file [`services/rag/retrieval/hybrid_search_indexes.sql`](../services/rag/retrieval/hybrid_search_indexes.sql) creates a cosine HNSW index and a full-text GIN index. Review existing index definitions first. Its `CREATE INDEX CONCURRENTLY` statements must run outside a transaction; use a PostgreSQL client/autocommit session if the SQL editor wraps statements in a transaction.
+The legal schema migration creates `legal_chunks.embedding` as `vector(1024)`. Run [`services/rag/retrieval/hybrid_search_indexes.sql`](../services/rag/retrieval/hybrid_search_indexes.sql) after the tables exist. It creates the cosine HNSW index and full-text GIN index with statements that work in Supabase SQL Editor. If the corpus grows large, schedule index creation during a maintenance window because building indexes uses CPU and can hold locks.
 
 ## 5. Configure authentication
 
@@ -186,7 +232,7 @@ The app needs two separately configured services. A typical setup is a Node.js h
 
 - Build/install from the repository root with `python -m pip install -r services/rag/requirements-rag.txt`.
 - Start with `python -m uvicorn services.main:app --host 0.0.0.0 --port <PORT>`, replacing `<PORT>` with the port supplied/configured by the provider. Do not use `--reload` in production.
-- Configure backend-only environment variables: Supabase URL/JWT algorithm, database URL, Gemini key/model, `ADMIN_USER_IDS`, and Hugging Face token if needed. For admin ingestion, also mount the Google service-account credential and set the Drive folder ID.
+- Configure backend-only environment variables: Supabase URL/JWT algorithm, database URL, Gemini key/model, `ADMIN_USER_IDS`, and Hugging Face token if needed. Mount Google Drive credentials and set the Drive folder ID only if using the separate staged corpus tools.
 - Allow outbound HTTPS access to Supabase, Gemini, and the model registry if weights are fetched at runtime.
 - Provide sufficient RAM, disk, and startup timeout for BGE-M3 and Prompt Guard. Consider pre-caching weights or mounting a persistent cache volume so deploys do not download models on every restart.
 - Keep the database URL and model/API credentials in the provider's secret store. Do not expose them as `NEXT_PUBLIC_*` variables.
@@ -205,8 +251,8 @@ The app needs two separately configured services. A typical setup is a Node.js h
 
 - Add the production app callback URL to Supabase Auth's allowed redirects and set the production site URL.
 - Complete the Google OAuth production setup with the Supabase callback URI from the provider settings.
-- Run the chat migration against the client-owned project.
-- Provision/import the legal corpus and run schema/index checks before accepting user questions.
+- Apply the chat and legal schema migrations, then run this guide's SQL verification queries.
+- Import or ingest legal corpus data; empty legal tables return no sources.
 - Use separate client-owned credentials and projects; do not reuse internship/developer credentials.
 - Verify deployment from a real browser: login, create conversation, ask a question, confirm citations/sources, refresh the page, and confirm history persists.
 

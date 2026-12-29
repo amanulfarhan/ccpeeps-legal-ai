@@ -7,6 +7,7 @@ import Image from "next/image";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createClient } from "@/lib/supabase/client";
+import Link from "next/link";
 
 // The chat screen owns conversation state, document attachments, and legal source display.
 type LegalSource = {

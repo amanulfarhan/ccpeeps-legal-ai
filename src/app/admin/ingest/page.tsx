@@ -6,7 +6,9 @@ import Link from "next/link";
 // Check administrator access before showing the single-PDF upload form.
 type IngestionResult = {
   filename: string;
-  source_url: string;
+  source_url: string | null;
+  source_type: string;
+  source_id: string;
   document_uuid: string;
   document_created: boolean;
   chunks_upserted: number;
@@ -77,7 +79,7 @@ export default function AdminIngestPage() {
     const body = new FormData();
     body.set("file", file);
     setBusy(true);
-    setMessage("Uploading the PDF to the configured Drive folder...");
+    setMessage("Sending the PDF to the legal processing service...");
     try {
       const response = await fetch("/api/admin/ingest", {
         method: "POST",
@@ -115,17 +117,17 @@ export default function AdminIngestPage() {
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-600">Administrator</p>
           <h1 className="mt-2 text-3xl font-bold tracking-tight">Ingest a legal document</h1>
           <p className="mt-3 max-w-2xl leading-7 text-slate-600">
-            Upload one PDF. The service stores the original in the configured Google Drive folder,
-            extracts and validates its text, creates legal chunks, embeds them with BGE-M3, and
-            writes the document and chunks to the legal database.
+            Upload one PDF. The service extracts and validates its text, creates legal chunks,
+            embeds them with BGE-M3, and writes the document and chunks to the legal database.
+            The original PDF is processed temporarily and is not saved to Google Drive.
           </p>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-500">
             Document type and jurisdiction use the current filename-based rules. Citations are not
             invented or verified automatically, and scanned pages are not OCR-processed.
           </p>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-500">
-            Each upload creates a new Drive source. Do not retry a failed request until you check
-            whether the source and its chunks were already stored.
+            Identical PDF bytes use the same source identity, so retrying an upload updates the
+            existing document instead of creating a duplicate.
           </p>
         </header>
 
@@ -177,7 +179,11 @@ export default function AdminIngestPage() {
                   <p className="font-semibold">{result.filename}</p>
                   <p className="mt-1">Chunks stored: {result.chunks_upserted} of {result.chunks_reviewed} reviewed</p>
                   <p>Embedding model: {result.embedding_model}</p>
-                  <a href={result.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-block font-medium underline">Open source PDF in Drive</a>
+                  {result.source_url ? (
+                    <a href={result.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-block font-medium underline">Open source document</a>
+                  ) : (
+                    <p className="mt-2 text-xs">Original PDF is not stored. Source ID: {result.source_id}</p>
+                  )}
                 </div>
               )}
 

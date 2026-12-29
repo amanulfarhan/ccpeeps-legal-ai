@@ -46,21 +46,21 @@ flowchart TD
     B --> C[Next.js authenticates user and forwards bearer token]
     C --> D[FastAPI verifies JWT and ADMIN_USER_IDS allowlist]
     D --> E[Validate PDF and size]
-    E --> F[Save source PDF in configured Google Drive folder]
-    F --> G[Download source and extract, chunk, validate]
+    E --> F[Hash bytes and process PDF in temporary storage]
+    F --> G[Extract, chunk, validate]
     G --> H[Apply quality selection]
     H --> I[Embed accepted chunks with BGE-M3]
     I --> J[Inspect schema and transactionally store document/chunks]
-    J --> K[Report source link and stored chunk count]
+    J --> K[Report source identity and stored chunk count]
 ```
 
 The chat sidebar exposes **Admin · Ingest documents** after `GET /api/admin/ingest` confirms access. Both the UI access check and upload request are authenticated, but the security decision is made by FastAPI: the verified Supabase user UUID must appear in backend-only `ADMIN_USER_IDS`. Adding a link or changing user-editable profile metadata does not grant admin access.
 
-FastAPI validates one PDF (maximum 10 MB) and saves it into `GOOGLE_DRIVE_FOLDER_ID` using a service account with permission to create files there. The existing read path then processes the Drive file, retaining the real Drive file ID and view link in document metadata. It runs `process_drive_document`, validation, the shared quality-selection decision rules, BGE-M3 embedding, live schema checks, and `SupabaseVectorStore.upsert_source_document_chunks`.
+FastAPI validates one PDF (maximum 10 MB), hashes the uploaded bytes with SHA-256, and processes the PDF from temporary local storage. The hash and `direct_upload` source type form a stable identity, so retries of identical bytes update the same document. The original PDF is discarded after processing. The flow runs text extraction, chunk validation, the shared quality-selection rules, BGE-M3 embedding, live schema checks, and `SupabaseVectorStore.upsert_source_document_chunks`.
 
 Only accepted chunks enter legal retrieval. Chunks rejected or quarantined by the current per-document quality selection are not embedded or written. The current metadata behavior is conservative: document type is inferred from filename terms where possible, jurisdiction uses the existing title-prefix rule (a title starting with “Kerala” is `state`, otherwise `central`), and citations are not invented or treated as verified. PDF text extraction does not run OCR.
 
-Ingestion is synchronous and the API permits one in-process ingestion at a time. Embedding can take several minutes. The PDF is stored in Drive before database storage, so a later extraction, model, or database failure may leave the original in Drive without searchable chunks. Each upload creates a new Drive ID; uploading the same PDF again is not content-deduplicated. Check Drive and database state before retrying a failed request. Cloud providers may impose request time limits shorter than the Next.js route's configured 15-minute timeout; deployments must account for that or move ingestion to a durable job queue.
+Ingestion is synchronous and the API permits one in-process ingestion at a time. Embedding can take several minutes. The upload request is not archived; only document metadata and accepted searchable chunks are stored. Re-uploading identical bytes is idempotent by SHA-256 source identity. Cloud providers may impose request time limits shorter than the Next.js route's configured 15-minute timeout; deployments must account for that or move ingestion to a durable job queue.
 
 ## 4. Data and service requirements
 
@@ -68,7 +68,7 @@ Ingestion is synchronous and the API permits one in-process ingestion at a time.
 - Legal retrieval requires the separately provisioned `public.legal_documents` and `public.legal_chunks` schema. The chat migration does not create these tables.
 - Search and ingestion require BGE-M3 vectors of dimension 1,024. The legal chunk vector column and query embedder must match.
 - The backend needs a Gemini key/model and `SUPABASE_DB_URL` (or `DATABASE_URL`). It verifies user JWTs using the Supabase URL and configured signing algorithm.
-- Admin ingestion additionally needs `ADMIN_USER_IDS`, a service-account credential file, `GOOGLE_DRIVE_FOLDER_ID`, Drive create/read permission, and access to BGE-M3 weights.
+- Admin ingestion additionally needs `ADMIN_USER_IDS`, the `source_type` and `source_id` columns on `public.legal_documents`, and access to BGE-M3 weights. The staged corpus tools still need Google Drive read credentials.
 - Ingestion artifacts under `services/rag/processed/` are Git-ignored. A clean checkout needs an approved corpus import or a fresh ingestion run to populate a new client database.
 
 ## 5. Related documentation

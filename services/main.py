@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 from io import BytesIO
 from contextlib import asynccontextmanager
 import json
@@ -11,6 +12,7 @@ import logging
 import os
 from pathlib import Path
 from threading import Lock
+from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import UUID
 
@@ -318,19 +320,15 @@ def require_admin_user_id(
     return user_id
 
 
-# Save a PDF to Drive, validate its extracted chunks, embed them, and write database records.
+# Process uploaded PDF bytes, validate their chunks, embed them, and write database records.
 def _ingest_uploaded_pdf(filename: str, pdf_bytes: bytes) -> dict:
-    """Save one uploaded PDF to Drive, then use the existing validated RAG path."""
-    drive_folder_id = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
-    if not drive_folder_id:
-        raise RuntimeError("GOOGLE_DRIVE_FOLDER_ID is required for admin ingestion.")
+    """Ingest a PDF directly; its SHA-256 hash makes retries idempotent."""
 
     from services.rag.ingestion.document_mapping import (
-        build_legal_document_record,
+        build_uploaded_document_record,
         legal_document_chunk_mapping,
     )
-    from services.rag.ingestion.document_processor import process_drive_document
-    from services.rag.ingestion.drive_client import DriveClient, DriveUploadClient
+    from services.rag.ingestion.document_processor import process_document
     from services.rag.ingestion.quality_selection import decide_chunk
     from services.rag.ingestion.vector_store import (
         SupabaseVectorStore,
@@ -338,12 +336,24 @@ def _ingest_uploaded_pdf(filename: str, pdf_bytes: bytes) -> dict:
         inspect_schema,
     )
 
-    source = DriveUploadClient.from_env().upload_pdf(
-        drive_folder_id, filename, pdf_bytes
-    )
-    logger.info("Admin uploaded legal PDF to Drive: %s", source.get("id"))
-
-    processed = process_drive_document(DriveClient.from_env(), source)
+    source_id = hashlib.sha256(pdf_bytes).hexdigest()
+    with TemporaryDirectory(prefix="legal-admin-ingest-") as temporary_directory:
+        pdf_path = Path(temporary_directory) / "upload.pdf"
+        pdf_path.write_bytes(pdf_bytes)
+        processed = process_document(
+            pdf_path,
+            document_id=source_id,
+            metadata={
+                "title": Path(filename).stem,
+                "source_name": filename,
+                "original_source": {
+                    "provider": "direct_upload",
+                    "source_sha256": source_id,
+                    "file_name": filename,
+                },
+                "metadata_inference": "Jurisdiction inferred from title prefix: Kerala => state; otherwise central. Document type remains separately unverified.",
+            },
+        )
     if not processed.get("validated"):
         raise ValueError("PDF extraction or exact chunk validation did not pass.")
     source_chunks = processed["chunks"]
@@ -403,7 +413,7 @@ def _ingest_uploaded_pdf(filename: str, pdf_bytes: bytes) -> dict:
         if errors:
             raise RuntimeError("Legal database schema check failed: " + "; ".join(errors))
         result = store.upsert_source_document_chunks(
-            build_legal_document_record(source),
+            build_uploaded_document_record(source_id=source_id, source_name=filename),
             chunks,
             vectors,
             embedding_model=embedder.model_name,
@@ -415,8 +425,10 @@ def _ingest_uploaded_pdf(filename: str, pdf_bytes: bytes) -> dict:
         connection.close()
 
     return {
-        "filename": source["name"],
-        "source_url": source["webViewLink"],
+        "filename": filename,
+        "source_type": "direct_upload",
+        "source_id": source_id,
+        "source_url": None,
         "document_uuid": result["document_uuid"],
         "document_created": result["document_created"],
         "chunks_upserted": result["chunks_upserted"],
@@ -793,9 +805,8 @@ def admin_ingest_pdf(
         raise HTTPException(
             status_code=503,
             detail=(
-                "The PDF could not be ingested. Check the Drive folder permissions, "
-                "legal database schema, and embedding model availability. If the file "
-                "was saved to Drive, verify its database rows before uploading it again."
+                "The PDF could not be ingested. Check the legal database schema and "
+                "embedding model availability before retrying."
             ),
         ) from exc
     finally:

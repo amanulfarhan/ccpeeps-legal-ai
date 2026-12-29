@@ -63,11 +63,11 @@ legal-ai-assistant/
 | `services/agent/` | Bounded model tool orchestration, legal intent handling, citation checks, and prompt definitions. |
 | `services/guardrails/` | NeMo Guardrails setup and Prompt Guard checks on incoming questions and generated answers. |
 | `services/rag/retrieval/` | Malayalam query translation, hybrid semantic/keyword search, IPC/BNS lookup, and grounded answer generation. |
-| `services/rag/ingestion/` | Drive access, PDF extraction, legal chunking, chunk validation, quality selection, embeddings, and schema-checked storage. |
+| `services/rag/ingestion/` | Direct admin PDF processing plus staged Drive access, legal chunking, validation, quality selection, embeddings, and schema-checked storage. |
 | `services/rag/test/` | Tests for RAG, retrieval, chunking, and ingestion behavior; these are not runtime services. |
 | `services/document_analysis/` | A standalone analysis utility; the chat API uses its own request-scoped PDF path in the agent. |
 | `services/evals/` | Optional benchmark runner and dataset for reviewing answer quality. |
-| `supabase/migrations/` | SQL migrations for application tables and policies. Legal corpus tables must be provisioned separately as documented. |
+| `supabase/migrations/` | SQL migrations for chat history, pgvector legal corpus tables, and provider-neutral source identity. |
 | `docs/` | Client setup, deployment, pipeline, ingestion, and project documentation. |
 
 ## 3. Overall System Architecture
@@ -103,9 +103,10 @@ flowchart TD
     Model --> Rails
     Browser -->|admin upload| Proxy
     Proxy -->|authorized upload| API
-    API --> Drive
     API --> Embed
     Embed --> Corpus
+    Batch[Staged corpus tools] --> Drive
+    Drive --> Corpus
 ```
 
 The main chat page is a Client Component because it manages interactive conversation state, file selection, and source panels. Its API requests go through Next.js route handlers. Those handlers validate the signed-in Supabase session and, for chat requests, verify conversation ownership before forwarding the bearer token to FastAPI.
@@ -122,9 +123,9 @@ The chat composer can attach a PDF of up to 10 MB. The Next.js chat route forwar
 
 The admin page first calls `GET /api/admin/ingest` to check access. The Next.js route forwards the signed-in access token, and FastAPI permits ingestion only when the verified Supabase user UUID is included in backend-only `ADMIN_USER_IDS`.
 
-The protected upload flow validates one PDF, saves its original to the configured Google Drive folder, extracts and validates its legal chunks, applies quality selection, creates BGE-M3 embeddings, inspects the existing database schema, and stores accepted document and chunk records. Drive file IDs remain the source identity; database document UUIDs are separate. Scanned-page OCR is not performed.
+The protected upload flow validates one PDF, processes its bytes in temporary local storage, applies quality selection, creates BGE-M3 embeddings, inspects the existing database schema, and stores accepted document and chunk records. Direct uploads use a SHA-256 source identity for safe retries; the uploaded original is not retained. Existing corpus Drive sources remain supported. Scanned-page OCR is not performed.
 
-The ingestion request runs synchronously. A failure after the Drive upload can leave the source PDF stored without searchable database rows. Check Drive and database state before retrying a failed upload.
+The ingestion request runs synchronously. Re-uploading identical PDF bytes resolves to the same source record and upserts its chunks.
 
 ## 6. Data and Security Boundaries
 
@@ -133,7 +134,7 @@ The ingestion request runs synchronously. A failure after the Drive upload can l
 - `public.conversations` and `public.chat_messages` are created by the checked-in chat history migration.
 - `public.legal_documents` and `public.legal_chunks` are separate corpus tables and must match the 1,024-dimensional BGE-M3 vectors.
 - The backend requires a Supabase URL and JWT signing algorithm, database access, and Gemini credentials.
-- Admin ingestion additionally requires `ADMIN_USER_IDS`, Google service-account credentials, a Drive folder ID with the needed permissions, and BGE-M3 model access.
+- Admin ingestion additionally requires `ADMIN_USER_IDS`, the generic source identity columns on `public.legal_documents`, and BGE-M3 model access. Google Drive credentials remain necessary only for the separate staged corpus tools.
 - Secrets belong in server-side environment settings. Only the Supabase URL and publishable key use browser-visible `NEXT_PUBLIC_` names.
 
 ## 7. Configuration and Local Development
