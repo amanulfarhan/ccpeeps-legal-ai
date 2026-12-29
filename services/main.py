@@ -223,12 +223,70 @@ def get_authenticated_user_id(
         )
 
     token = credentials.credentials
+
     try:
         header = jwt.get_unverified_header(token)
     except jwt.InvalidTokenError as exc:
         raise HTTPException(
-            status_code=401, detail="Invalid access token.",
+            status_code=401,
+            detail="Invalid access token.",
             headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    if header.get("alg") != algorithm:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid access token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        if algorithm == "HS256":
+            signing_key = os.getenv("SUPABASE_JWT_SECRET")
+            if not signing_key:
+                raise HTTPException(
+                    status_code=503,
+                    detail="HS256 JWT verification is not configured.",
+                )
+        else:
+            global _jwks_client
+            if _jwks_client is None:
+                with _jwks_client_lock:
+                    if _jwks_client is None:
+                        _jwks_client = jwt.PyJWKClient(
+                            f"{supabase_url}/auth/v1/.well-known/jwks.json",
+                            cache_keys=True,
+                        )
+
+            signing_key = _jwks_client.get_signing_key_from_jwt(token).key
+
+        claims = jwt.decode(
+            token,
+            signing_key,
+            algorithms=[algorithm],
+            audience="authenticated",
+            issuer=f"{supabase_url}/auth/v1",
+            options={"require": ["exp", "iss", "sub", "aud"]},
+        )
+
+        return UUID(claims["sub"])
+
+    except HTTPException:
+        raise
+    except (jwt.InvalidTokenError, ValueError, KeyError) as exc:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired access token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    except Exception as exc:
+        logger.warning(
+            "Supabase JWT verification unavailable: %s",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Could not verify access token.",
         ) from exc
 
 
@@ -254,6 +312,7 @@ def require_admin_user_id(
             status_code=503,
             detail="Backend admin allowlist contains an invalid user ID.",
         ) from exc
+    
     if user_id not in admin_ids:
         raise HTTPException(status_code=403, detail="Admin access required.")
     return user_id
