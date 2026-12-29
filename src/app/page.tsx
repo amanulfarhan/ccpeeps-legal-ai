@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import Image from "next/image";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -221,6 +222,7 @@ const initialMessages: ChatMessage[] = [
 export default function Home() {
   // Session, conversation, composer, navigation, and source-panel state for the chat page.
   const [supabase] = useState(createClient);
+  
   const router = useRouter();
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState(initialMessages);
