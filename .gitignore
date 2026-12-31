@@ -53,3 +53,13 @@ __pycache__/
 *.tsbuildinfo
 next-env.d.ts
 nemo-guardrails-025/
+
+# Local environment files and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
