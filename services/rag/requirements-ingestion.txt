@@ -1,0 +1,11 @@
+# Install into the project's Python environment when these stages are needed.
+pymupdf
+google-api-python-client
+google-auth
+google-auth-httplib2
+httplib2
+google-genai
+langchain-google-genai>=4.6.0,<5
+python-dotenv
+psycopg[binary]
+

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase"
 
+// Check the configured Supabase connection with a minimal database query.
 export async function GET() {
     const { error } = await supabase
     .from("legal_documents")

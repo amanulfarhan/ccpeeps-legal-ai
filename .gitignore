@@ -31,9 +31,20 @@ yarn-error.log*
 .pnpm-debug.log*
 
 # env files (can opt-in for committing if needed)
-.env*
+.env.local
 
-/data/source_documents/
+/data
+/services/rag/processed/
+/services/rag/reports/*
+!/services/rag/reports/legal_chunking/
+/services/rag/reports/legal_chunking/*
+!/services/rag/reports/legal_chunking/final_ingestion_report.md
+!/services/rag/reports/legal_chunking/final_ingestion_report.json
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
 
 # vercel
 .vercel
@@ -41,3 +52,14 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+nemo-guardrails-025/
+
+# Local environment files and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example

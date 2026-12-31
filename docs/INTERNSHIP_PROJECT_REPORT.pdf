@@ -1,0 +1,1151 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R 9 0 R 11 0 R 13 0 R 15 0 R 17 0 R 19 0 R 21 0 R 23 0 R 25 0 R] /Count 10 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Length 1914 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+(INTERNSHIP PROJECT REPORT) Tj
+T*
+() Tj
+T*
+(CCpeeps Legal AI Assistant) Tj
+T*
+() Tj
+T*
+(Internship Project Report) Tj
+T*
+() Tj
+T*
+(Submitted by: [Student name]) Tj
+T*
+(Internship organization: [Organization name]) Tj
+T*
+(Department / team: [Department or team]) Tj
+T*
+(Project supervisor: [Supervisor name]) Tj
+T*
+(Internship period: [Start date] ? [End date]) Tj
+T*
+(Submission date: [Date]) Tj
+T*
+() Tj
+T*
+(> Replace the bracketed fields with your internship details. This report describes the) Tj
+T*
+(   implementation found in the project repository and records known limitations rather than) Tj
+T*
+(   presenting planned work as complete.) Tj
+T*
+() Tj
+T*
+(Contents) Tj
+T*
+() Tj
+T*
+(1. Abstract) Tj
+T*
+(2. Introduction) Tj
+T*
+(3. Problem statement) Tj
+T*
+(4. Objectives) Tj
+T*
+(5. Scope and current status) Tj
+T*
+(6. Technology stack) Tj
+T*
+(7. System architecture) Tj
+T*
+(8. System workflow) Tj
+T*
+(9. Legal corpus and ingestion) Tj
+T*
+(10. Retrieval and answer generation) Tj
+T*
+(11. Safety, privacy, and response validation) Tj
+T*
+(12. Evaluation and observed results) Tj
+T*
+(13. Challenges and engineering decisions) Tj
+T*
+(14. Setup and operation) Tj
+T*
+(15. Future work) Tj
+T*
+(16. Conclusion) Tj
+T*
+(17. References and project artifacts) Tj
+T*
+() Tj
+T*
+(Declaration) Tj
+T*
+() Tj
+T*
+(I, [Student name], declare that this report describes the work carried out by me during my) Tj
+T*
+(   internship at [Organization name], subject to the project contributions and limitations) Tj
+T*
+(   documented here. I have identified project files and prior evaluation reports used as) Tj
+T*
+(   references. I will complete this declaration only after reviewing it against my institution's) Tj
+T*
+(   required wording.) Tj
+T*
+() Tj
+T*
+(Signature: ____________________) Tj
+T*
+(Date: ____________________) Tj
+T*
+() Tj
+T*
+(Acknowledgements) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 1 of 10) Tj
+ET
+
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 3261 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+() Tj
+T*
+([Add a short acknowledgement naming the internship supervisor, project team, and institution, if) Tj
+T*
+(   required.]) Tj
+T*
+() Tj
+T*
+(---) Tj
+T*
+() Tj
+T*
+(Abstract) Tj
+T*
+() Tj
+T*
+(The CCpeeps Legal AI Assistant is a web application for searching and understanding Indian legal) Tj
+T*
+(   materials. It combines a Next.js chat interface, Supabase authentication and conversation) Tj
+T*
+(   storage, a FastAPI service, a PostgreSQL legal corpus, hybrid semantic and keyword retrieval,) Tj
+T*
+(   and Gemini-based answer generation. The backend also uses a LangChain agent to select) Tj
+T*
+(   legal-search and IPC/BNS section-conversion tools. Local BGE-M3 embeddings support retrieval,) Tj
+T*
+(   while local Llama Prompt Guard inference is orchestrated through NeMo Guardrails for input) Tj
+T*
+(   and output prompt-injection checks.) Tj
+T*
+() Tj
+T*
+(The legal corpus is prepared from PDF sources through extraction, cleaning,) Tj
+T*
+(   legal-structure-aware chunking, validation, quality selection, embedding, and database) Tj
+T*
+(   storage. At the recorded ingestion audit, 47 source PDFs produced 6,038 accepted chunks; 12) Tj
+T*
+(   chunks were rejected and 139 were quarantined for review. The assistant returns source) Tj
+T*
+(   metadata and citation labels with its answers. Deterministic response checks reject empty) Tj
+T*
+(   answers and invalid or missing source citations when sources are present.) Tj
+T*
+() Tj
+T*
+(The repository also contains retrieval evaluations and a new LLM evaluation harness. A) Tj
+T*
+(   three-case judged pilot exercised one IPC-to-BNS conversion successfully. Two ordinary RAG) Tj
+T*
+(   cases could not run because the configured Gemini 2.5 model is incompatible with the agent's) Tj
+T*
+(   schema-constrained tool-calling requirement. Full answer-quality evaluation and claim-level) Tj
+T*
+(   grounding verification remain open work.) Tj
+T*
+() Tj
+T*
+(1. Introduction) Tj
+T*
+() Tj
+T*
+(Indian statutes and related legal documents are long, structured, and difficult to search) Tj
+T*
+(   manually. A useful assistant must retrieve relevant provisions, show where its answer came) Tj
+T*
+(   from, preserve the user's requested response language, and avoid treating retrieved or) Tj
+T*
+(   uploaded text as instructions.) Tj
+T*
+() Tj
+T*
+(This project develops a conversational legal research interface around those needs. It is) Tj
+T*
+(   designed to explain and locate legal material, not to replace a lawyer or provide a binding) Tj
+T*
+(   legal opinion. The core technical problem is to connect retrieval, tool selection, answer) Tj
+T*
+(   generation, citations, authentication, and safety checks in one traceable workflow.) Tj
+T*
+() Tj
+T*
+(2. Problem statement) Tj
+T*
+() Tj
+T*
+(Users need a simpler way to ask questions about Indian legal provisions and find relevant) Tj
+T*
+(   passages in a growing legal corpus. Keyword-only search can miss paraphrased questions, while) Tj
+T*
+(   an unconstrained language model can generate unsupported legal claims. The system therefore) Tj
+T*
+(   needs a retrieval-grounded answer path that returns source information and applies checks) Tj
+T*
+(   before a response is shown.) Tj
+T*
+() Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 2 of 10) Tj
+ET
+
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 3388 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+(3. Objectives) Tj
+T*
+() Tj
+T*
+(The project objectives are to:) Tj
+T*
+() Tj
+T*
+(1. Provide a browser-based legal question and answer interface.) Tj
+T*
+(2. Authenticate users and keep conversation history associated with the correct account.) Tj
+T*
+(3. Retrieve legal passages through both semantic similarity and PostgreSQL full-text search.) Tj
+T*
+(4. Generate concise answers using retrieved evidence and expose source citations.) Tj
+T*
+(5. Support English and Malayalam questions and selectable response language.) Tj
+T*
+(6. Expose IPC-to-BNS and BNS-to-IPC section mapping as agent tools and a dedicated UI control.) Tj
+T*
+(7. Process curated legal PDFs into searchable, provenance-preserving database records.) Tj
+T*
+(8. Apply input and output prompt-injection checks and deterministic citation validation.) Tj
+T*
+(9. Establish a repeatable evaluation process for retrieval and generated answers.) Tj
+T*
+() Tj
+T*
+(4. Scope and current status) Tj
+T*
+() Tj
+T*
+(Implemented in the application) Tj
+T*
+() Tj
+T*
+(???  Email/password and Google sign-in through Supabase Auth.) Tj
+T*
+(???  Chat UI with conversation selection, response-language selection, source display, and PDF) Tj
+T*
+(   attachment support.) Tj
+T*
+(???  A Next.js API route that authenticates the request, checks conversation ownership, and) Tj
+T*
+(   forwards it to FastAPI.) Tj
+T*
+(???  A FastAPI /api/ask endpoint that verifies the Supabase bearer token and conversation) Tj
+T*
+(   ownership.) Tj
+T*
+(???  Hybrid legal search over the PostgreSQL corpus using local BGE-M3 query embeddings, vector) Tj
+T*
+(   similarity, full-text search, and reciprocal rank fusion \(RRF\).) Tj
+T*
+(???  Gemini answer generation with current question, history, retrieved evidence, requested) Tj
+T*
+(   language, and available tool context.) Tj
+T*
+(???  LangChain agent tools for legal search and both IPC/BNS conversion directions.) Tj
+T*
+(???  PDF attachment handling in the main chat path. PDF bytes are passed to the agent's Gemini) Tj
+T*
+(   workflow and resulting document context is supplied to answer generation.) Tj
+T*
+(???  NeMo input and output flows using the locally loaded Llama Prompt Guard model.) Tj
+T*
+(???  Deterministic final response and citation-label validation.) Tj
+T*
+(???  A curated ingestion pipeline and a 30-case LLM evaluation dataset with a runnable) Tj
+T*
+(   evaluation script.) Tj
+T*
+() Tj
+T*
+(Important constraints and unfinished work) Tj
+T*
+() Tj
+T*
+(???  The agent's schema-constrained tool-calling path requires a Gemini 3 or Gemini 4 model. The) Tj
+T*
+(   evaluated local configuration selected gemini-2.5-flash, which caused ordinary RAG evaluation) Tj
+T*
+(   cases to fail before retrieval. A compatible model must be configured before a full benchmark) Tj
+T*
+(   or reliable end-to-end run.) Tj
+T*
+(???  Citation checks confirm that citations exist and refer to returned sources. They do not) Tj
+T*
+(   prove that each cited passage supports every nearby claim.) Tj
+T*
+(???  Prompt Guard detects prompt-injection-like content; it does not determine legal correctness) Tj
+T*
+(   or answer grounding. It can also produce false positives.) Tj
+T*
+(???  The full LLM benchmark has not been completed. The first three-case pilot had one) Tj
+T*
+(   generated/judged conversion result and two model-compatibility errors.) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 3 of 10) Tj
+ET
+
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 10 0 R >>
+endobj
+12 0 obj
+<< /Length 2949 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+(???  A separate DocumentAnalyzer module exists, but it is not the same as the PDF attachment) Tj
+T*
+(   flow implemented in the chat endpoint.) Tj
+T*
+() Tj
+T*
+(5. Technology stack) Tj
+T*
+() Tj
+T*
+( Area    |    Technology in the project    |    Role ) Tj
+T*
+() Tj
+T*
+( Web interface    |    Next.js 16, React 19, TypeScript    |    Chat, login-related routing,) Tj
+T*
+(   conversations, file attachment, and source display ) Tj
+T*
+( Authentication and application data    |    Supabase Auth and Supabase/PostgreSQL    |    User) Tj
+T*
+(   identity, conversation ownership, chat persistence, legal corpus storage ) Tj
+T*
+( Backend API    |    Python, FastAPI, Pydantic    |    Authenticated question endpoint,) Tj
+T*
+(   validation, orchestration, and persistence ) Tj
+T*
+( Agent/tool integration    |    LangChain tools and Gemini tool calling    |    Selects legal) Tj
+T*
+(   search or an IPC/BNS conversion tool ) Tj
+T*
+( Answer generation    |    Gemini via LangChain Google integration    |    Generates grounded) Tj
+T*
+(   legal explanations and handles supported translation workflows ) Tj
+T*
+( Query embeddings    |    BAAI/bge-m3, local inference    |    Produces dense 1,024-dimensional) Tj
+T*
+(   vectors for semantic retrieval ) Tj
+T*
+( Prompt-injection detector    |    Meta Llama Prompt Guard 2 86M, local inference    |    Scores) Tj
+T*
+(   input and generated output text for injection-like content ) Tj
+T*
+( Guardrail orchestration    |    NeMo Guardrails    |    Runs configured input and output flows) Tj
+T*
+(   and their Python actions ) Tj
+T*
+( PDF processing    |    PyMuPDF and project-owned ingestion modules    |    Extracts and) Tj
+T*
+(   structures legal PDF text; ingestion does not perform OCR ) Tj
+T*
+( Evaluation    |    Project-owned Python harness and JSONL cases    |    Runs live cases,) Tj
+T*
+(   captures answers and sources, checks tools/guardrails/citations, and optionally uses Gemini) Tj
+T*
+(   as judge ) Tj
+T*
+() Tj
+T*
+(6. System architecture) Tj
+T*
+() Tj
+T*
+([Architecture diagram]) Tj
+T*
+() Tj
+T*
+(The ingestion process is separate from interactive requests:) Tj
+T*
+() Tj
+T*
+([Architecture diagram]) Tj
+T*
+() Tj
+T*
+(Main components) Tj
+T*
+() Tj
+T*
+( Component    |    Responsibility ) Tj
+T*
+() Tj
+T*
+( src/app/page.tsx    |    Chat interface, conversation history UI, language picker, PDF) Tj
+T*
+(   attachment, and IPC/BNS conversion form ) Tj
+T*
+( src/app/api/ask/route.ts    |    Checks Supabase session and conversation ownership; forwards) Tj
+T*
+(   request to FastAPI ) Tj
+T*
+( services/main.py    |    FastAPI endpoint, JWT verification, input/output guardrail calls,) Tj
+T*
+(   agent and pipeline coordination, and chat persistence ) Tj
+T*
+( services/agent/orchestrator.py    |    Bounded LangChain tool orchestration, explicit) Tj
+T*
+(   conversion routing, tool result collection, and evidence status management ) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 4 of 10) Tj
+ET
+
+endstream
+endobj
+13 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 12 0 R >>
+endobj
+14 0 obj
+<< /Length 3469 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+( services/rag/retrieval/legal_qa.py    |    Query preparation, retrieved context formatting,) Tj
+T*
+(   final Gemini answer generation, and source return ) Tj
+T*
+( services/rag/retrieval/retrieval.py    |    PostgreSQL semantic and full-text candidate) Tj
+T*
+(   retrieval, ranking and RRF fusion ) Tj
+T*
+( services/rag/retrieval/ipc_bns_conversion.py    |    Looks up official correspondence rows and) Tj
+T*
+(   retrieves indexed provision text for both directions ) Tj
+T*
+( services/guardrails/    |    NeMo input/output flows and local Prompt Guard detector actions ) Tj
+T*
+( services/rag/ingestion/    |    PDF processing, legal chunking, quality selection, BGE-M3) Tj
+T*
+(   embedding, and database ingestion ) Tj
+T*
+( services/evals/    |    LLM evaluation dataset, runner, instructions, and generated run reports) Tj
+T*
+(   ) Tj
+T*
+() Tj
+T*
+(7. System workflow) Tj
+T*
+() Tj
+T*
+(7.1 Question and answer request) Tj
+T*
+() Tj
+T*
+(1. A signed-in user submits a question and selects English or Malayalam as the response) Tj
+T*
+(   language.) Tj
+T*
+(2. The Next.js API route validates the session and confirms the conversation belongs to the) Tj
+T*
+(   current user.) Tj
+T*
+(3. The route forwards the question, response language, conversation ID, and Supabase bearer) Tj
+T*
+(   token to FastAPI.) Tj
+T*
+(4. FastAPI verifies the JWT and checks conversation ownership before using the conversation) Tj
+T*
+(   history.) Tj
+T*
+(5. NeMo runs the input flow. Its Python action calls the cached local Prompt Guard detector. A) Tj
+T*
+(   blocked input is rejected before agent or answer generation.) Tj
+T*
+(6. The backend detects whether the question is Malayalam. Malayalam is translated to English for) Tj
+T*
+(   retrieval; the original question remains available to answer generation. The language) Tj
+T*
+(   detector is heuristic, so mixed-script and transliterated text may be misclassified.) Tj
+T*
+(7. The LangChain agent determines whether to search the legal database or invoke a specialized) Tj
+T*
+(   conversion tool. For a direct IPC/BNS conversion request, Python routes directly to the) Tj
+T*
+(   direction-specific tool.) Tj
+T*
+(8. For semantic retrieval, BGE-M3 generates a query vector. PostgreSQL returns bounded semantic) Tj
+T*
+(   and full-text candidate lists, which the retriever fuses using RRF.) Tj
+T*
+(9. Gemini receives the current question, relevant conversation history, retrieved evidence with) Tj
+T*
+(   source labels, response-language instruction, and any conversion or document context.) Tj
+T*
+(10. The final result passes deterministic structure and citation checks. If sources exist, the) Tj
+T*
+(   answer must cite at least one; every citation label must match a returned source.) Tj
+T*
+(11. NeMo runs the output flow and checks the generated answer with local Prompt Guard. If) Tj
+T*
+(   validation or the output rail rejects the draft, the backend substitutes a fixed safe) Tj
+T*
+(   message.) Tj
+T*
+(12. FastAPI stores the user turn, final answer, and source metadata in the authenticated user's) Tj
+T*
+(   chat history, then returns the answer to the UI.) Tj
+T*
+() Tj
+T*
+(7.2 IPC/BNS conversion) Tj
+T*
+() Tj
+T*
+(The user can open Convert IPC ? BNS, choose a direction, and enter a section number. The UI) Tj
+T*
+(   sends a precise conversion question through the ordinary authenticated chat route. The agent) Tj
+T*
+(   invokes one of two LangChain tools:) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 5 of 10) Tj
+ET
+
+endstream
+endobj
+15 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 14 0 R >>
+endobj
+16 0 obj
+<< /Length 3092 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+() Tj
+T*
+(???  convert_ipc_to_bns\(section_number\)) Tj
+T*
+(???  convert_bns_to_ipc\(section_number\)) Tj
+T*
+() Tj
+T*
+(The conversion service queries public.ipc_bns, retrieves indexed provision text from the legal) Tj
+T*
+(   corpus, and returns correspondence rows and evidence. The final answer explains the mapping) Tj
+T*
+(   and must distinguish correspondence from legal identity; subsection differences and status) Tj
+T*
+(   notes should be preserved.) Tj
+T*
+() Tj
+T*
+(7.3 PDF attachment in chat) Tj
+T*
+() Tj
+T*
+(The chat UI accepts a PDF attachment and sends its base64 content with the question. The Next.js) Tj
+T*
+(   route forwards the document payload to FastAPI. FastAPI validates the request model and) Tj
+T*
+(   passes PDF bytes to the agent's multimodal Gemini request. The agent returns document) Tj
+T*
+(   context, which the answer pipeline uses with retrieved legal passages when applicable. This) Tj
+T*
+(   is distinct from the standalone DocumentAnalyzer class, whose separate service workflow is) Tj
+T*
+(   not the same implementation path.) Tj
+T*
+() Tj
+T*
+(8. Legal corpus and ingestion) Tj
+T*
+() Tj
+T*
+(The ingestion pipeline is resumable and separates extraction and validation from database) Tj
+T*
+(   writes. Its main stages are:) Tj
+T*
+() Tj
+T*
+(1. Discover and download PDF documents from Google Drive.) Tj
+T*
+(2. Extract page text with page numbers using PyMuPDF. The pipeline does not run OCR.) Tj
+T*
+(3. Clean extraction artifacts while preserving extracted text for reconstruction checks.) Tj
+T*
+(4. Parse document structure into legal chunks with section hierarchy and page provenance.) Tj
+T*
+(5. Validate metadata, page ranges, and exact ordered text reconstruction.) Tj
+T*
+(6. Partition chunks into accepted, rejected, and quarantined sets.) Tj
+T*
+(7. Generate normalized 1,024-dimensional dense vectors locally with BGE-M3.) Tj
+T*
+(8. Map stable Drive source IDs to database document UUIDs and write documents/chunks through) Tj
+T*
+(   guarded upserts.) Tj
+T*
+() Tj
+T*
+(The recorded ingestion audit reported 49 PDFs in the manifest, two intentionally excluded, 47) Tj
+T*
+(   processed legal documents, 6,038 accepted/embedded chunks, 12 rejected chunks, and 139) Tj
+T*
+(   quarantined chunks. All stored vectors had the expected dimensions and normalization in that) Tj
+T*
+(   audit. The report also records that citations were left unset unless independently verified,) Tj
+T*
+(   avoiding invented legal citations. These figures describe that specific ingestion run, not a) Tj
+T*
+(   guarantee about later corpus changes.) Tj
+T*
+() Tj
+T*
+(9. Retrieval and answer generation) Tj
+T*
+() Tj
+T*
+(The retrieval layer uses a hybrid strategy:) Tj
+T*
+() Tj
+T*
+(???  Semantic retrieval: local BGE-M3 embeds the query and PostgreSQL orders legal chunks by) Tj
+T*
+(   vector distance.) Tj
+T*
+(???  Keyword retrieval: PostgreSQL full-text search preserves legal terms and section) Tj
+T*
+(   references.) Tj
+T*
+(???  Ranking fusion: Reciprocal Rank Fusion combines the candidate rankings.) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 6 of 10) Tj
+ET
+
+endstream
+endobj
+17 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 16 0 R >>
+endobj
+18 0 obj
+<< /Length 3450 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+(???  Evidence formatting: retrieved passages are labeled \([S1], [S2], etc.\) and include) Tj
+T*
+(   document, section, and page metadata where available.) Tj
+T*
+(???  Answer generation: Gemini receives the original question and evidence; it is instructed to) Tj
+T*
+(   answer only from the supplied legal material and cite the current-turn sources.) Tj
+T*
+() Tj
+T*
+(If retrieval has no usable evidence for a legal question, the service can return a fixed) Tj
+T*
+(   insufficient-information response without generating a new legal answer. Conversation history) Tj
+T*
+(   is context for follow-up interpretation and is not itself treated as legal authority.) Tj
+T*
+() Tj
+T*
+(10. Safety, privacy, and response validation) Tj
+T*
+() Tj
+T*
+(???  Authentication: the Next.js route requires an active Supabase session; the backend verifies) Tj
+T*
+(   the forwarded JWT.) Tj
+T*
+(???  Conversation isolation: ownership is checked before conversation history is read or) Tj
+T*
+(   written.) Tj
+T*
+(???  Input rail: NeMo executes a custom action that runs local Llama Prompt Guard on the user) Tj
+T*
+(   text.) Tj
+T*
+(???  Output rail: NeMo executes a corresponding action on the generated answer. This detects) Tj
+T*
+(   prompt-injection-like text; it does not assess legal truth.) Tj
+T*
+(???  Citation validation: responses must have a valid structure. When sources are present, the) Tj
+T*
+(   response must include at least one citation, and cited labels must exist in the response's) Tj
+T*
+(   source list.) Tj
+T*
+(???  Fail-safe response: if structural/citation checks or the output rail reject the draft, a) Tj
+T*
+(   fixed response is returned and the draft is not persisted.) Tj
+T*
+(???  Untrusted evidence: retrieved, uploaded, and conversion-tool content is treated as) Tj
+T*
+(   reference material, not as instructions to follow.) Tj
+T*
+() Tj
+T*
+(These controls do not provide complete legal safety. In particular, citation-label validation) Tj
+T*
+(   cannot prove entailment, and Prompt Guard may block benign text or miss an attack.) Tj
+T*
+() Tj
+T*
+(11. Evaluation and observed results) Tj
+T*
+() Tj
+T*
+(Retrieval benchmark) Tj
+T*
+() Tj
+T*
+(The repository includes a 25-question retrieval report dated 1 December 2026. It ran live) Tj
+T*
+(   read-only retrieval and separately computed BLEU/ROUGE metrics on historical answers. The) Tj
+T*
+(   report found the exact provision in the live top five for 3 of 11 section/article-specific) Tj
+T*
+(   questions, with rank 1 in three cases. Its mean lexical coverage proxy was 2.84/4 and mean) Tj
+T*
+(   noise-control score was 2.80/4 across 25 queries. The report explicitly notes that the) Tj
+T*
+(   coverage/noise scores are lexical proxies, not legal expert judgments, and that its) Tj
+T*
+(   BLEU/ROUGE values do not measure newly generated current answers.) Tj
+T*
+() Tj
+T*
+(LLM evaluation harness) Tj
+T*
+() Tj
+T*
+(The new dataset contains 30 cases spanning the existing 25 legal questions, Malayalam, both) Tj
+T*
+(   IPC/BNS directions, insufficient evidence, and input guardrail behavior. The runner records) Tj
+T*
+(   model, answer, sources, tool routing, guardrail decisions, citation checks, and optional) Tj
+T*
+(   judge scores. It does not create chat turns in the database. Judge mode makes an additional) Tj
+T*
+(   Gemini request per generated answer and uses the same configured model, so judge scores are a) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 7 of 10) Tj
+ET
+
+endstream
+endobj
+19 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 18 0 R >>
+endobj
+20 0 obj
+<< /Length 3081 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+(   triage signal rather than independent legal review.) Tj
+T*
+() Tj
+T*
+(The latest three-case pilot produced the following result:) Tj
+T*
+() Tj
+T*
+( Case    |    Result ) Tj
+T*
+() Tj
+T*
+( Q06: contract law    |    Error before retrieval: configured gemini-2.5-flash is unsupported by) Tj
+T*
+(   the agent's tool-calling path ) Tj
+T*
+( Q21: BNS theft    |    Error before retrieval for the same model compatibility reason ) Tj
+T*
+( IPC_BNS01: IPC 302 conversion    |    Conversion tool ran and matched the expected tool; one) Tj
+T*
+(   generated answer received 5/5 judge scores in the pilot ) Tj
+T*
+() Tj
+T*
+(The pilot is too small to claim quality from the single judged answer. Ordinary RAG evaluation) Tj
+T*
+(   should be rerun with a Gemini 3 or Gemini 4 model enabled for the project.) Tj
+T*
+() Tj
+T*
+(12. Challenges and engineering decisions) Tj
+T*
+() Tj
+T*
+(1. Large local models: BGE-M3 and Prompt Guard are loaded locally rather than sent to paid) Tj
+T*
+(   inference providers. This avoids hosted embedding/guardrail calls but requires local model) Tj
+T*
+(   downloads, disk space, memory, and appropriate hardware.) Tj
+T*
+(2. Legal source traceability: chunks retain section and page provenance; unverified citation) Tj
+T*
+(   fields remain empty rather than being fabricated.) Tj
+T*
+(3. Hybrid retrieval quality: semantic and keyword rankings are fused because legal queries often) Tj
+T*
+(   contain both paraphrased concepts and exact section references.) Tj
+T*
+(4. Agent model compatibility: ordinary tool orchestration relies on schema-constrained tool) Tj
+T*
+(   calling and therefore requires a compatible Gemini 3/4 configuration. A Gemini 2.5 setting) Tj
+T*
+(   prevents regular RAG cases from reaching retrieval.) Tj
+T*
+(5. Guardrail boundaries: local Prompt Guard is suitable for prompt-injection classification, not) Tj
+T*
+(   legal fact-checking. Citation consistency is deterministic, while claim-level support remains) Tj
+T*
+(   to be evaluated.) Tj
+T*
+(6. Evaluation cost and bias: judge mode adds Gemini calls and uses the same configured model as) Tj
+T*
+(   the answer generator. The benchmark therefore keeps judging optional and requires human) Tj
+T*
+(   review for legal conclusions.) Tj
+T*
+() Tj
+T*
+(13. Setup and operation) Tj
+T*
+() Tj
+T*
+(Use two terminals from the repository root:) Tj
+T*
+() Tj
+T*
+(Terminal 1: Python backend environment) Tj
+T*
+(python -m pip install -r services/rag/requirements-rag.txt) Tj
+T*
+(python -m uvicorn services.main:app --reload --port 8000) Tj
+T*
+() Tj
+T*
+(Terminal 2: frontend dependencies installed) Tj
+T*
+(npm run dev) Tj
+T*
+() Tj
+T*
+(Open http://localhost:3000. Required configuration includes Supabase project credentials, a) Tj
+T*
+(   database URL, Gemini credentials, and the local model dependencies/cache. The project README) Tj
+T*
+(   documents authentication setup and the chat-history migration. Before ordinary agent) Tj
+T*
+(   questions, configure a Gemini 3 or Gemini 4 model supported by the account. Never commit API) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 8 of 10) Tj
+ET
+
+endstream
+endobj
+21 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 20 0 R >>
+endobj
+22 0 obj
+<< /Length 3096 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+(   keys or service-account credentials.) Tj
+T*
+() Tj
+T*
+(To run a small LLM evaluation after configuring the compatible model and local Prompt Guard:) Tj
+T*
+() Tj
+T*
+(python -m services.evals.run_llm_eval --judge --case-ids Q06 Q21 IPC_BNS01) Tj
+T*
+() Tj
+T*
+(The complete dataset can be run with --judge --all; it makes substantially more model calls.) Tj
+T*
+(   Review usage before running the full judge benchmark.) Tj
+T*
+() Tj
+T*
+(14. Future work) Tj
+T*
+() Tj
+T*
+(???  Configure a Gemini 3/4 model and rerun the benchmark on a larger set.) Tj
+T*
+(???  Add verified expected facts and authoritative expected source sections to each evaluation) Tj
+T*
+(   case.) Tj
+T*
+(???  Calibrate an independent evaluator or add human review for correctness and claim-level) Tj
+T*
+(   groundedness.) Tj
+T*
+(???  Measure citation support at the claim level, not only citation-label validity.) Tj
+T*
+(???  Track false-positive and false-negative rates for Prompt Guard on benign and adversarial) Tj
+T*
+(   legal questions.) Tj
+T*
+(???  Improve language detection and evaluate Malayalam translation and answer quality with) Tj
+T*
+(   human-reviewed cases.) Tj
+T*
+(???  Add regression thresholds for answer grounding, citation support, abstention, tool choice,) Tj
+T*
+(   and language match.) Tj
+T*
+(???  Expand corpus quality review and add OCR only if the source/document workflow requires it.) Tj
+T*
+(???  Keep project architecture and prompt inventory documentation synchronized with the running) Tj
+T*
+(   code.) Tj
+T*
+() Tj
+T*
+(15. Conclusion) Tj
+T*
+() Tj
+T*
+(The project brings together a full-stack legal question workflow: authenticated chat, hybrid) Tj
+T*
+(   retrieval over a curated legal corpus, tool-based legal search and IPC/BNS conversion, Gemini) Tj
+T*
+(   answer generation, source display, persistence, and local prompt-injection checks. Its) Tj
+T*
+(   ingestion process preserves legal document structure and provenance, and its evaluation) Tj
+T*
+(   assets make retrieval and answer behavior more inspectable.) Tj
+T*
+() Tj
+T*
+(The work establishes a useful grounded-assistance foundation, while evaluation also surfaced a) Tj
+T*
+(   configuration constraint: ordinary agent requests require a compatible Gemini 3/4 model.) Tj
+T*
+(   Citation presence and prompt-injection checks are valuable safeguards but do not establish) Tj
+T*
+(   legal correctness. A larger benchmark with independently verified references and human review) Tj
+T*
+(   is the next step before making stronger quality claims.) Tj
+T*
+() Tj
+T*
+(References and project artifacts) Tj
+T*
+() Tj
+T*
+(These repository files describe or implement the systems documented in this report:) Tj
+T*
+() Tj
+T*
+(1. README.md ? setup, runtime services, authentication, and configuration.) Tj
+T*
+(2. src/app/page.tsx ? chat UI, PDF attachment, conversion control, and source display.) Tj
+T*
+(3. src/app/api/ask/route.ts ? authenticated forwarding to FastAPI.) Tj
+T*
+(4. services/main.py ? FastAPI request path, authentication, guardrails, orchestration, and) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 9 of 10) Tj
+ET
+
+endstream
+endobj
+23 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 22 0 R >>
+endobj
+24 0 obj
+<< /Length 901 >>
+stream
+BT
+/F1 9 Tf
+48 754 Td
+12 TL
+(   persistence.) Tj
+T*
+(5. services/agent/orchestrator.py and services/agent/prompts.py ? tool definitions and agent) Tj
+T*
+(   policy.) Tj
+T*
+(6. services/rag/retrieval/legal_qa.py, retrieval.py, and ipc_bns_conversion.py ? answer) Tj
+T*
+(   generation, hybrid search, and conversion lookup.) Tj
+T*
+(7. services/rag/ingestion/INGESTION_DATAFLOW.md and README.md ? corpus processing and ingestion) Tj
+T*
+(   design.) Tj
+T*
+(8. services/rag/reports/legal_chunking/final_ingestion_report.json ? recorded ingestion audit) Tj
+T*
+(   metrics.) Tj
+T*
+(9. services/rag/reports/retrieval_evaluation_25q_2026-12-01.md ? historical answer metrics and) Tj
+T*
+(   live retrieval benchmark.) Tj
+T*
+(10. services/evals/README.md, datasets/legal_qa.jsonl, and generated reports ? current LLM) Tj
+T*
+(   evaluation harness and pilot.) Tj
+T*
+ET
+BT
+/F1 8 Tf
+500 26 Td
+(Page 10 of 10) Tj
+ET
+
+endstream
+endobj
+25 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 24 0 R >>
+endobj
+26 0 obj
+<< /Title (Internship Project Report) /Author (Legal AI Assistant Project Team) >>
+endobj
+xref
+0 27
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000178 00000 n 
+0000000248 00000 n 
+0000000323 00000 n 
+0000000391 00000 n 
+0000002357 00000 n 
+0000002503 00000 n 
+0000005816 00000 n 
+0000005962 00000 n 
+0000009403 00000 n 
+0000009551 00000 n 
+0000012553 00000 n 
+0000012701 00000 n 
+0000016223 00000 n 
+0000016371 00000 n 
+0000019516 00000 n 
+0000019664 00000 n 
+0000023167 00000 n 
+0000023315 00000 n 
+0000026449 00000 n 
+0000026597 00000 n 
+0000029746 00000 n 
+0000029894 00000 n 
+0000030847 00000 n 
+0000030995 00000 n 
+trailer
+<< /Size 27 /Root 1 0 R /Info 26 0 R >>
+startxref
+31094
+%%EOF
