@@ -1,6 +1,6 @@
 # CCpeeps Legal AI Assistant — Codebase Guide
 
-This guide maps the current repository and explains how the Next.js application, Supabase, and Python RAG service fit together. It is intended for developers and client handoff; for setup commands and deployment steps, see the [Client Setup and Deployment Guide](docs/CLIENT_SETUP_AND_DEPLOYMENT.md).
+This guide maps the current repository and explains what each major folder and file contains. For local setup, Docker commands, and environment configuration, see [SETUP.md](SETUP.md). For production deployment considerations, see the [Client Setup and Deployment Guide](docs/CLIENT_SETUP_AND_DEPLOYMENT.md).
 
 ## 1. Introduction
 
@@ -10,17 +10,21 @@ The application provides an authenticated legal research chat for Indian law. It
 
 ```text
 legal-ai-assistant/
-├── .env.example                         # Names and descriptions of required environment settings
-├── .env.local                           # Local credentials and settings (git-ignored)
+├── .env.example                         # Placeholder environment variable reference
+├── .env / .env.local                    # Local backend/frontend settings (git-ignored)
 ├── AGENTS.md                            # Repository-specific Next.js development instructions
 ├── CODEBASE.md                          # Architecture and source map (this document)
+├── Dockerfile.api                       # FastAPI container image definition
+├── Dockerfile.web                       # Multi-stage Next.js container image definition
+├── docker-compose.yml                   # Local API and web build/network/container definitions
+├── .dockerignore                        # Files excluded from Docker build context
 ├── README.md                            # Project introduction and quick local start
 ├── package.json / package-lock.json     # Next.js dependencies and scripts
 ├── next.config.ts                       # Next.js runtime and build configuration
 ├── tsconfig.json                        # TypeScript options and @/* source alias
 ├── eslint.config.mjs                    # JavaScript and TypeScript lint configuration
 ├── requirements.txt                     # Python dependencies for the service
-├── docs/                                # Setup, deployment, architecture, and project handoff
+├── docs/                                # Architecture, prompt, deployment, and project handoff
 ├── src/
 │   ├── proxy.ts                         # Next.js 16 request proxy entry point
 │   ├── app/
@@ -56,7 +60,21 @@ legal-ai-assistant/
 
 | Directory or file | Responsibility |
 | --- | --- |
+| `Dockerfile.api` | Builds the Python/FastAPI image from the RAG dependency manifest and backend source. |
+| `Dockerfile.web` | Builds the Next.js standalone production image; Supabase public settings are supplied as build arguments. |
+| `docker-compose.yml` | Builds `ccpeeps-api:local` and `ccpeeps-frontend:local`, wires `web` to `api:8000`, and exposes ports 3000 and 8000. |
+| `.dockerignore` | Excludes dependency installs, environment files, generated RAG data, and other local artifacts from Docker build context. |
+| `.env.example` | Documents environment variable names with placeholders; it contains no usable credentials. |
+| `SETUP.md` | Local Python/Node setup, environment configuration, Docker Compose, and check commands. |
+| `README.md` | Project overview, architecture, and quick links to setup and codebase documentation. |
+| `package.json` / `package-lock.json` | Frontend dependencies and reproducible npm install lock. |
+| `requirements.txt` | Pinned Python environment snapshot; application installation is documented in `services/rag/requirements-rag.txt`. |
+| `next.config.ts`, `tsconfig.json`, `eslint.config.mjs`, `postcss.config.mjs` | Next.js, TypeScript, ESLint, and CSS build configuration. |
 | `src/app/` | App Router pages and request handlers for chat, authentication, conversations, health, and admin ingestion. |
+| `src/app/page.tsx` | Main chat screen, including conversation state, response language, file attachments, and pasted-image handling. |
+| `src/app/api/` | Next.js server routes that authenticate browser sessions and proxy chat, conversation, health, and admin requests. |
+| `src/app/auth/` and `src/app/login/` | Login UI and the Supabase OAuth callback route. |
+| `src/app/admin/` | Administrator-facing corpus ingestion screen. |
 | `src/lib/supabase/` | Supabase browser and server clients; session cookie refresh logic. |
 | `src/proxy.ts` | Next.js 16 Proxy entry point that delegates session refresh and page redirects. |
 | `services/main.py` | FastAPI authentication, conversation persistence, admin access checks, chat orchestration, and endpoint lifecycle. |
@@ -65,10 +83,15 @@ legal-ai-assistant/
 | `services/rag/retrieval/` | Malayalam query translation, hybrid semantic/keyword search, IPC/BNS lookup, and grounded answer generation. |
 | `services/rag/ingestion/` | Direct admin PDF processing plus staged Drive access, legal chunking, validation, quality selection, embeddings, and schema-checked storage. |
 | `services/rag/test/` | Tests for RAG, retrieval, chunking, and ingestion behavior; these are not runtime services. |
+| `services/rag/notebook/` | Exploratory and historical ingestion notebooks; production runtime does not depend on them. |
+| `services/rag/data/` | Local source/legal PDF inputs for corpus workflows; this data is excluded from Docker build context. |
+| `services/rag/reports/` | Selected retained corpus-processing reports, not application runtime data. |
 | `services/document_analysis/` | A standalone analysis utility; the chat API uses its own request-scoped PDF path in the agent. |
 | `services/evals/` | Optional benchmark runner and dataset for reviewing answer quality. |
 | `supabase/migrations/` | SQL migrations for chat history, pgvector legal corpus tables, and provider-neutral source identity. |
-| `docs/` | Client setup, deployment, pipeline, ingestion, and project documentation. |
+| `docs/` | Pipeline architecture, prompt inventory, deployment handoff, project report, and documentation index. |
+| `models/jailbreak/` | Local Prompt Guard model cache/artifacts when created; these are not source code. |
+| `.vscode/` | Optional editor workspace settings. |
 
 ## 3. Overall System Architecture
 
@@ -115,9 +138,9 @@ FastAPI verifies the Supabase JWT independently. The chat endpoint applies input
 
 Legal search combines PostgreSQL full-text candidates with BGE-M3 vector candidates and fuses their rankings. Retrieved legal passages are labeled as sources for answer citations. The output validator checks citation labels against returned sources; it does not establish that each legal claim is supported by its cited passage.
 
-## 4. Chat-Time PDF Attachments
+## 4. Chat-Time Attachments
 
-The chat composer can attach a PDF of up to 10 MB. The Next.js chat route forwards the document with the question to FastAPI, where the request schema checks the file name, encoded content, PDF signature, readability, page count, and password protection. The attachment is request-scoped: it is not uploaded to Drive or added to the shared retrieval corpus.
+The chat composer supports PDFs, common images, selected audio/video formats, and UTF-8 text formats. It accepts up to five attachments with a combined 10 MB limit and can add an image pasted from the clipboard. The Next.js chat route forwards attachments with the question to FastAPI. The backend validates attachment metadata and content where supported (including PDF readability and image format). Attachment bytes are request-scoped: they are not saved in chat history, uploaded to Drive, or added to the shared retrieval corpus.
 
 ## 5. Administrator Corpus Ingestion
 
@@ -139,7 +162,7 @@ The ingestion request runs synchronously. Re-uploading identical PDF bytes resol
 
 ## 7. Configuration and Local Development
 
-The root [README](README.md) contains the quick start. The [Client Setup and Deployment Guide](docs/CLIENT_SETUP_AND_DEPLOYMENT.md) documents environment variables, Supabase setup, corpus provisioning, and deployment. Use the ingestion [README](services/rag/ingestion/README.md) and [dataflow guide](services/rag/ingestion/INGESTION_DATAFLOW.md) for corpus workflows.
+The root [README](README.md) contains the project overview. [SETUP.md](SETUP.md) documents local environment setup and Docker Compose. The [Client Setup and Deployment Guide](docs/CLIENT_SETUP_AND_DEPLOYMENT.md) documents Supabase setup, corpus provisioning, and cloud deployment. Use the ingestion [README](services/rag/ingestion/README.md) and [dataflow guide](services/rag/ingestion/INGESTION_DATAFLOW.md) for corpus workflows.
 
 The repository has separate Python dependency files for the API, ingestion commands, and local BGE-M3 model. Install only the sets needed for the task. Generated processing artifacts under `services/rag/processed/` are ignored by Git; retained reports describe specific runs and can become stale after inputs or code change.
 

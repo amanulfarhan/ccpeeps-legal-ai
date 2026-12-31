@@ -98,7 +98,46 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000), sign in, and start a conversation. A chat request is sent through the authenticated Next.js route to FastAPI. The composer supports PDFs, common image/audio/video types, and UTF-8 text files; pasted images appear as attachments. Up to five files are allowed with a 10 MB combined limit, and FastAPI validates them again.
 
-## 7. Run checks
+## 7. Build and run with Docker Compose
+
+The repository includes `Dockerfile.api` for FastAPI, `Dockerfile.web` for Next.js, and `docker-compose.yml` to build and run both services together. Install and start Docker Desktop (or Docker Engine with the Compose plugin) first.
+
+Compose needs both environment files at the repository root:
+
+- `.env` contains backend settings such as the Gemini key, database URL, and JWT verification configuration.
+- `.env.local` contains the Supabase URL and publishable key used by the Next.js build. The Compose file also loads it into the API container.
+
+Use the same private values described in section 3. Do not put secrets in Docker build arguments; Compose passes only the browser-safe Supabase URL and publishable key to the Next.js build.
+
+Build the two Docker images:
+
+```bash
+docker compose --env-file .env.local build api web
+```
+
+The image tags configured in `docker-compose.yml` are `ccpeeps-api:local` and `ccpeeps-frontend:local`. Create and start both containers on Compose's internal network:
+
+```bash
+docker compose --env-file .env.local up -d
+```
+
+The frontend container reaches the backend at `http://api:8000` over that internal network. Open [http://localhost:3000](http://localhost:3000). The API health endpoints are available at `http://localhost:8000/health` and `http://localhost:8000/api/health`.
+
+Useful commands:
+
+```bash
+docker compose ps                 # Show service/container state
+docker compose logs -f api        # Follow backend logs
+docker compose logs -f web        # Follow frontend logs
+docker compose stop               # Stop containers, keep them
+docker compose start              # Start stopped containers
+docker compose down               # Stop and remove containers and network
+docker compose --env-file .env.local up --build -d  # Rebuild and recreate after code changes
+```
+
+To build an image without starting containers, run the `build` command. `up` creates and starts the containers from those images. The current Compose file does not configure a persistent model-cache volume, so a newly created API container may download BGE-M3 or Prompt Guard weights again. Chat data remains in Supabase PostgreSQL.
+
+## 8. Run checks
 
 Activate the Python environment before running Python checks:
 
@@ -116,12 +155,15 @@ npm run build
 
 `package.json` does not currently define an `npm test` script.
 
-## Troubleshooting
+## 9. Troubleshooting
 
 - **Frontend cannot reach FastAPI:** check that the backend is running on port 8000 and that `RAG_API_URL` matches its address.
 - **JWT verification is unavailable:** check `SUPABASE_URL` and `SUPABASE_JWT_ALGORITHM`. For HS256, check that `SUPABASE_JWT_SECRET` is configured. Never paste token or secret values into logs or chat.
 - **No Gemini answer:** check the backend terminal for the first error from model initialization or generation. Confirm `GEMINI_MODEL` is a supported Gemini 3 or 4 model and that the API key is valid and has available quota.
 - **First request is slow:** initial startup can load the local BGE-M3 and Prompt Guard models. Later requests should not need to download those weights again.
 - **TypeScript checks run for a long time:** keep the Python virtual environment outside the repository as shown above; `tsconfig.json` includes TypeScript files recursively.
+- **Compose says an environment variable is missing:** make sure `.env.local` exists and has both `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`; start Compose with `--env-file .env.local` as shown above. The API service also requires its backend values in `.env`.
+- **The web container cannot reach the API:** use the Compose service URL `http://api:8000` inside Docker. `127.0.0.1` inside the web container refers to the web container itself.
+- **Docker build fails or takes a long time:** the API image installs the BGE-M3 and ingestion dependency set. Check Docker's available disk space and inspect `docker compose logs api` after startup.
 
-For the system components and request lifecycle, see [README.md](README.md).
+For the system components and request lifecycle, see [README.md](README.md). For a folder-by-folder source map, see [CODEBASE.md](CODEBASE.md).

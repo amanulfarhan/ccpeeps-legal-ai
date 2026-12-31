@@ -16,7 +16,7 @@ Browser
 
 The Next.js server sends chat requests to the Python service. The Python service verifies the user's Supabase access token, uses the legal database and Gemini, and writes successful turns to Postgres. The legal search path uses BGE-M3 embeddings and Postgres full-text search with reciprocal-rank fusion.
 
-The repository does **not** include cloud deployment manifests, a Dockerfile, or the complete legal corpus export. Deploy the Next.js and Python services separately using the provider's Node.js and Python/container service options. The deployment must provide the same environment variables described below.
+The repository includes `Dockerfile.api`, `Dockerfile.web`, and `docker-compose.yml` for local container builds and runs. These files are not provider-specific cloud deployment manifests, and the complete legal corpus export is not included. Cloud deployment still requires configuring the Next.js and Python services, networking, secrets, and model storage for the chosen provider. See [SETUP.md](../SETUP.md) for local Docker Compose commands.
 
 ## 2. Accounts and prerequisites
 
@@ -222,7 +222,7 @@ Terminal 2:
 npm run dev
 ```
 
-Open `http://localhost:3000`. Sign in, create a conversation, and ask a legal question. The first request can take longer while Python initializes local models. A successful answer should include source metadata. Try both response-language options if needed. PDF requests are limited to PDFs up to 10 MB by the API validation.
+Open `http://localhost:3000`. Sign in, create a conversation, and ask a legal question. The first request can take longer while Python initializes local models. A successful answer should include source metadata. Try both response-language options if needed. Chat accepts up to five supported attachments with a 10 MB combined limit; the backend validates them. The separate admin ingestion endpoint accepts one PDF up to 10 MB.
 
 ## 7. Deploy to cloud
 
@@ -256,7 +256,7 @@ The app needs two separately configured services. A typical setup is a Node.js h
 - Use separate client-owned credentials and projects; do not reuse internship/developer credentials.
 - Verify deployment from a real browser: login, create conversation, ask a question, confirm citations/sources, refresh the page, and confirm history persists.
 
-Cloud deployment is not fully automated by this repository: there is no Dockerfile, compose file, or provider-specific configuration checked in. The commands above are the application build and start commands; the platform's service creation, network wiring, secrets, model cache, database provisioning, and scaling settings must also be completed.
+Cloud deployment is not fully automated by this repository. Docker Compose supports a local two-container setup, but there is no provider-specific cloud configuration. The commands above are the application build and start commands; the platform's service creation, network wiring, secrets, model cache, database provisioning, and scaling settings must also be completed.
 
 ## 8. Troubleshooting
 
